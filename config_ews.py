@@ -3,6 +3,9 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+# Получатель уведомлений разработчика (developer validation recipient) — укажите email вручную
+DEV_VALIDATION_RECIPIENT = ""
+
 MAIL_SERVER_NAME = os.getenv("MAIL_SERVER_NAME")
 
 MAIL_1_ADDRESS = os.getenv("MAIL_1_ADDRESS")
@@ -15,7 +18,21 @@ MAIL_2_PASSWORD = os.getenv("MAIL_2_PASSWORD")
 
 # Получатели отчётов валидации (validation report recipients)
 GPB_VALIDATION_RECIPIENT = os.getenv("GPB_VALIDATION_RECIPIENT")
+GPB_VALIDATION_RECIPIENT_2 = os.getenv("GPB_VALIDATION_RECIPIENT_2")
 RSD_VALIDATION_RECIPIENT = os.getenv("RSD_VALIDATION_RECIPIENT")
+
+
+def gpb_notice_recipients(include_dev: bool = False) -> list:
+    """Адреса писем о скачивании. Пустые пропускаются, порядок сохраняется."""
+    raw = [GPB_VALIDATION_RECIPIENT, GPB_VALIDATION_RECIPIENT_2]
+    if include_dev:
+        raw.append(DEV_VALIDATION_RECIPIENT)
+    found = []
+    for item in raw:
+        address = (item or "").strip()
+        if address and address not in found:
+            found.append(address)
+    return found
 
 USE_AUTODISCOVER = os.getenv("USE_AUTODISCOVER", "False").lower()
 

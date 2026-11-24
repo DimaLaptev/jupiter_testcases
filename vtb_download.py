@@ -22,7 +22,7 @@ from xml.etree import ElementTree
 
 import pytz
 
-from config_ews import GPB_VALIDATION_RECIPIENT, REPORS_DEPO_DIRECTORY
+from config_ews import REPORS_DEPO_DIRECTORY, gpb_notice_recipients
 
 logger = logging.getLogger(__name__)
 
@@ -319,6 +319,10 @@ def _download_branch(
 
     files = sorted(path for path in day_dir.iterdir() if path.is_file())
     logger.info("VTB: %s — файлов %d", day_dir, len(files))
+    if not files:
+        empty = f"нет файлов: {day_dir}"
+        logger.warning("VTB: %s", empty)
+        return empty, []
     groups: dict[str, list[Path]] = {}
     for path in files:
         groups.setdefault(path.stem, []).append(path)
@@ -335,22 +339,21 @@ def _download_branch(
     return None, copied_zips
 
 
-def _notify_missing(items: list[str], source_day: date, recipient: str, send_mail: SendMail) -> None:
-    subject = f"VTB: нет папки за {source_day.isoformat()}"
-    rows = "".join(f"<li>{escape(item)}</li>" for item in items)
-    body = (
-        "<html><body>"
-        f"<p>Не найдена папка VTB за {source_day.isoformat()}.</p>"
-        f"<ul>{rows}</ul>"
-        "</body></html>"
-    )
-    if not recipient:
-        logger.warning(
-            "VTB: GPB_VALIDATION_RECIPIENT не задан — письмо не отправлено. %s",
-            "; ".join(items),
-        )
+def _deliver(subject: str, body: str, recipients: list[str], send_mail: SendMail) -> None:
+    if not recipients:
+        logger.warning("VTB: получатели не заданы — письмо не отправлено. %s", subject)
         return
-    send_mail(subject, body, recipient)
+    for address in recipients:
+        send_mail(subject, body, address)
+
+
+def _notice_recipients(recipients: Optional[list[str]], recipient: Optional[str]) -> list[str]:
+    if recipients is not None:
+        return [item.strip() for item in recipients if item and item.strip()]
+    if recipient is not None:
+        address = recipient.strip()
+        return [address] if address else []
+    return gpb_notice_recipients()
 
 
 def run_vtb_download(
@@ -359,6 +362,7 @@ def run_vtb_download(
     reports_root: Optional[Path] = None,
     is_non_working: Optional[Callable[[date], bool]] = None,
     recipient: Optional[str] = None,
+    recipients: Optional[list[str]] = None,
     send_mail: Optional[SendMail] = None,
 ) -> None:
     """Скачать папку предыдущего рабочего дня. В нерабочий день сразу выходит."""
@@ -387,35 +391,62 @@ def run_vtb_download(
         reports = Path(REPORS_DEPO_DIRECTORY)
     share = share_root if share_root is not None else Path(VTB_SHARE_ROOT)
 
-    missing: list[str] = []
+    problems: list[str] = []
+    copied_lines: list[str] = []
     archives: list[Path] = []
     for code, subfolder in _BRANCHES:
         try:
-            absent, zips = _download_branch(
+            problem, zips = _download_branch(
                 share, reports, code, subfolder, source_day, is_non_working
             )
-        except Exception:
+        except Exception as exc:
             logger.exception("VTB: ошибка ветки %s", code)
+            problems.append(f"ошибка ветки {code}: {exc}")
             continue
-        if absent:
-            missing.append(absent)
+        if problem:
+            problems.append(problem)
+        else:
+            copied_lines.append(code)
         archives.extend(zips)
 
     for archive in archives:
         try:
             unpack_archive(archive)
-        except Exception:
+        except Exception as exc:
             logger.exception("VTB: не распакован %s", archive)
+            problems.append(f"не распакован {archive.name}: {exc}")
 
-    if not missing:
-        return
     mail = send_mail
     if mail is None:
         from validate_gpb_files import send_email
 
         mail = send_email
-    mail_to = (GPB_VALIDATION_RECIPIENT or "").strip() if recipient is None else recipient.strip()
-    _notify_missing(missing, source_day, mail_to, mail)
+    addresses = _notice_recipients(recipients, recipient)
+    day_text = source_day.isoformat()
+    if problems:
+        rows = "".join(f"<li>{escape(item)}</li>" for item in problems)
+        _deliver(
+            f"VTB: ошибка выгрузки за {day_text}",
+            (
+                "<html><body>"
+                f"<p>Выгрузка VTB за {day_text} завершилась с ошибкой.</p>"
+                f"<ul>{rows}</ul></body></html>"
+            ),
+            addresses,
+            mail,
+        )
+        return
+    lines = "".join(f"<li>{escape(code)}</li>" for code in copied_lines)
+    _deliver(
+        f"VTB: выгрузка за {day_text} выполнена",
+        (
+            "<html><body>"
+            f"<p>Выгрузка VTB за {day_text} выполнена. Файлы скопированы из:</p>"
+            f"<ul>{lines}</ul></body></html>"
+        ),
+        addresses,
+        mail,
+    )
 
 
 def main() -> None:

@@ -26,7 +26,7 @@ from typing import Callable, Optional
 
 import pytz
 
-from config_ews import GPB_VALIDATION_RECIPIENT, REPORS_DEPO_DIRECTORY
+from config_ews import REPORS_DEPO_DIRECTORY, gpb_notice_recipients
 from vtb_download import (
     is_first_working_day_of_month,
     is_immediately_previous_month,
@@ -126,20 +126,23 @@ def route_date(path: Path) -> Optional[date]:
     return first_date_in_name(path.name)
 
 
-def _files_changed_on(inbox: Path, source_day: date) -> list[Path]:
-    """Файлы inbox и вложенных папок с датой изменения source_day."""
+def _files_changed_on(inbox: Path, source_day: date) -> tuple[list[Path], list[str]]:
+    """Файлы inbox и вложенных папок с датой изменения source_day, плюс ошибки чтения."""
     chosen: list[Path] = []
+    problems: list[str] = []
     for path in inbox.rglob("*"):
         if not path.is_file():
             continue
         try:
             changed = mtime_day(path)
-        except OSError:
-            logger.warning("RSD: не прочитана дата изменения %s", path)
+        except OSError as exc:
+            message = f"не прочитана дата изменения {path}: {exc}"
+            logger.warning("RSD: %s", message)
+            problems.append(message)
             continue
         if changed == source_day:
             chosen.append(path)
-    return sorted(chosen)
+    return sorted(chosen), problems
 
 
 def _edo_or_spr(filename: str) -> str:
@@ -164,56 +167,64 @@ def _download_inbox(
     relative_inbox: str,
     source_day: date,
     boundary: bool,
-) -> tuple[Optional[str], list[str]]:
+) -> tuple[Optional[str], list[str], int]:
     """
     Скопировать файлы одного INBOX.
 
-    Возвращает текст отсутствующего каталога (или None) и имена без даты.
+    Возвращает текст отсутствующего каталога (или None), замечания и число скопированных файлов.
     """
     inbox = share_root.joinpath(*relative_inbox.split("/"))
     if not inbox.is_dir():
         missing = str(inbox)
         logger.warning("RSD: нет каталога %s", missing)
-        return missing, []
+        return missing, [], 0
 
-    chosen = _files_changed_on(inbox, source_day)
+    chosen, read_problems = _files_changed_on(inbox, source_day)
     logger.info("RSD: %s — файлов с датой изменения %s: %d", inbox, source_day.isoformat(), len(chosen))
-    undated: list[str] = []
+    notes = list(read_problems)
+    if not chosen and not read_problems:
+        notes.append(f"нет файлов за {source_day.isoformat()}: {inbox}")
     current_month = month_dir_name(source_day)
+    copied_count = 0
     for src in chosen:
         dest_month = current_month
         if boundary:
             found = route_date(src)
             if found is None:
-                undated.append(str(src.relative_to(inbox)))
+                notes.append(f"нет даты в имени: {src.relative_to(inbox)}")
                 logger.warning("RSD: %s — нет даты в имени, остаётся в %s", src.name, current_month)
             elif is_immediately_previous_month(found, source_day):
                 dest_month = month_dir_name(previous_month(source_day))
                 logger.info("RSD: %s дата %s → месяц %s", src.name, found.isoformat(), dest_month)
             else:
                 logger.info("RSD: %s дата %s остаётся в %s", src.name, found.isoformat(), current_month)
-        copied = _copy_file(src, reports_root / dest_month / "RSD" / _edo_or_spr(src.name))
+        try:
+            copied = _copy_file(src, reports_root / dest_month / "RSD" / _edo_or_spr(src.name))
+        except Exception as exc:
+            message = f"ошибка копирования {src.name}: {exc}"
+            logger.exception("RSD: %s", message)
+            notes.append(message)
+            continue
+        copied_count += 1
         logger.info("RSD: %s → %s", src, copied)
-    return None, undated
+    return None, notes, copied_count
 
 
-def _notify(items: list[str], source_day: date, recipient: str, send_mail: SendMail) -> None:
-    subject = f"RSD: выгрузка за {source_day.isoformat()}"
-    rows = "".join(f"<li>{escape(item)}</li>" for item in items)
-    body = (
-        "<html><body>"
-        f"<p>Выгрузка RSD за {source_day.isoformat()}. "
-        "Файл без даты в имени оставлен в папке текущего месяца.</p>"
-        f"<ul>{rows}</ul>"
-        "</body></html>"
-    )
-    if not recipient:
-        logger.warning(
-            "RSD: GPB_VALIDATION_RECIPIENT не задан — письмо не отправлено. %s",
-            "; ".join(items),
-        )
+def _deliver(subject: str, body: str, recipients: list[str], send_mail: SendMail) -> None:
+    if not recipients:
+        logger.warning("RSD: получатели не заданы — письмо не отправлено. %s", subject)
         return
-    send_mail(subject, body, recipient)
+    for address in recipients:
+        send_mail(subject, body, address)
+
+
+def _notice_recipients(recipients: Optional[list[str]], recipient: Optional[str]) -> list[str]:
+    if recipients is not None:
+        return [item.strip() for item in recipients if item and item.strip()]
+    if recipient is not None:
+        address = recipient.strip()
+        return [address] if address else []
+    return gpb_notice_recipients()
 
 
 def run_rsd_download(
@@ -222,6 +233,7 @@ def run_rsd_download(
     reports_root: Optional[Path] = None,
     is_non_working: Optional[Callable[[date], bool]] = None,
     recipient: Optional[str] = None,
+    recipients: Optional[list[str]] = None,
     send_mail: Optional[SendMail] = None,
 ) -> None:
     """Скопировать файлы предыдущего рабочего дня. В нерабочий день сразу выходит."""
@@ -253,25 +265,53 @@ def run_rsd_download(
     share = share_root if share_root is not None else Path(RSD_SHARE_ROOT)
 
     notes: list[str] = []
+    copied_inboxes: list[str] = []
     for relative in _INBOXES:
         try:
-            absent, undated = _download_inbox(share, reports, relative, source_day, boundary)
-        except Exception:
+            absent, inbox_notes, copied_count = _download_inbox(
+                share, reports, relative, source_day, boundary
+            )
+        except Exception as exc:
             logger.exception("RSD: ошибка каталога %s", relative)
+            notes.append(f"ошибка чтения или копирования {relative}: {exc}")
             continue
         if absent:
             notes.append(f"нет каталога: {absent}")
-        notes.extend(f"нет даты в имени: {name}" for name in undated)
+        notes.extend(inbox_notes)
+        if not absent and copied_count:
+            copied_inboxes.append(f"{relative}: {copied_count}")
 
-    if not notes:
-        return
     mail = send_mail
     if mail is None:
         from validate_gpb_files import send_email
 
         mail = send_email
-    mail_to = (GPB_VALIDATION_RECIPIENT or "").strip() if recipient is None else recipient.strip()
-    _notify(notes, source_day, mail_to, mail)
+    addresses = _notice_recipients(recipients, recipient)
+    day_text = source_day.isoformat()
+    if notes:
+        rows = "".join(f"<li>{escape(item)}</li>" for item in notes)
+        _deliver(
+            f"RSD: ошибка выгрузки за {day_text}",
+            (
+                "<html><body>"
+                f"<p>Выгрузка RSD за {day_text} завершилась с ошибкой.</p>"
+                f"<ul>{rows}</ul></body></html>"
+            ),
+            addresses,
+            mail,
+        )
+        return
+    lines = "".join(f"<li>{escape(item)}</li>" for item in copied_inboxes)
+    _deliver(
+        f"RSD: выгрузка за {day_text} выполнена",
+        (
+            "<html><body>"
+            f"<p>Выгрузка RSD за {day_text} выполнена.</p>"
+            f"<ul>{lines}</ul></body></html>"
+        ),
+        addresses,
+        mail,
+    )
 
 
 def main() -> None:

@@ -75,7 +75,7 @@ def _run_file_handler() -> None:
 
 
 def _run_copy_I_msg_files() -> None:
-    """1.4 — ежедневно 10:00 — copy_I_msg_files.py."""
+    """1.4 — по будням 10:00 — copy_I_msg_files.py."""
     try:
         import copy_I_msg_files as m
 
@@ -232,7 +232,7 @@ def run_scheduler() -> None:
     )
     scheduler.add_job(
         _run_copy_I_msg_files,
-        CronTrigger(hour=10, minute=0, timezone=_TZ),
+        CronTrigger(day_of_week="mon-fri", hour=10, minute=0, timezone=_TZ),
         id="copy_I_msg_files",
         name="1.4 copy_I_msg_files.py",
         replace_existing=True,
