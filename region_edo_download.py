@@ -217,10 +217,17 @@ def _download_one_document(
         saved_count += 1
         if main_from_gdb:
             if REGION_EDO_USE_GDBID_FOR_ATTACHMENTS:
-                doc_full = api.get_document_by_id(doc_id)
-                if doc_full is None:
-                    logger.warning(
-                        "    getDocumentById не удалось для id=%s — вложения недоступны "
+                try:
+                    doc_full = api.get_document_by_id(doc_id)
+                    if doc_full is None:
+                        logger.warning(
+                            "    getDocumentById не удалось для id=%s — вложения недоступны "
+                            "(основной файл уже сохранён через getDocumentBody).",
+                            doc_id,
+                        )
+                except Exception:
+                    logger.exception(
+                        "    getDocumentById упал при вызове для id=%s — вложения недоступны "
                         "(основной файл уже сохранён через getDocumentBody).",
                         doc_id,
                     )

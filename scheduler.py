@@ -24,12 +24,22 @@ def _run_region_file_cleaner() -> None:
 
 def _run_region_edo_download() -> None:
     """Выгрузка ЭДО Регион — ежедневно 6:30 — region_edo_download.py."""
-    try:
-        from region_edo_download import main as region_edo_main
+    from region_edo_download import main as region_edo_main
+    from region_edo_notify import notify_region_download
 
+    try:
         region_edo_main()
-    except Exception:
+    except (Exception, SystemExit) as exc:
         logger.exception("region_edo_download: ошибка выполнения")
+        try:
+            notify_region_download(ok=False, detail=f"{type(exc).__name__}: {exc}")
+        except Exception:
+            logger.exception("region_edo_download: не удалось отправить письмо об ошибке")
+        return
+    try:
+        notify_region_download(ok=True)
+    except Exception:
+        logger.exception("region_edo_download: не удалось отправить письмо об успехе")
 
 
 def _run_file_handler_4() -> None:

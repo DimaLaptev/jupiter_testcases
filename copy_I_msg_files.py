@@ -107,7 +107,7 @@ def copy_I_msg_files(
             parts.append("<p>Не скопированы:</p>")
             parts.append(_html_list(copy_errors))
         _deliver(
-            "I_*.msg: ошибка копирования",
+            "ГПБ: возможно ошибка авторасшифровки",
             "<html><body>" + "".join(parts) + "</body></html>",
             addresses,
             send_mail,
@@ -115,7 +115,7 @@ def copy_I_msg_files(
         return
 
     _deliver(
-        "I_*.msg: копирование выполнено",
+        "ГПБ: авторасшифровка выполнена",
         (
             "<html><body><p>Обе открытые папки непустые. "
             f"Скопировано I_*.msg: {copied}.</p></body></html>"
