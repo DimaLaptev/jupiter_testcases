@@ -8,7 +8,7 @@
 ' Колонка 36: ОКРУГЛ(нижняя*кол-во)-ОКРУГЛ(цена*кол-во); если >0 — строка лога.
 ' На каждой записанной строке: формулы BS/BT/BU по заголовкам, CB=13,
 ' CC=ОКРУГЛ(BU*CB%;0). Выбор формулы BU — «Валюта цены» отчёта (% или нет).
-' Раздел 5, РЕПО и чужая валюта в регистр не пишутся.
+' Раздел 5 обычного регистра не пишется. РЕПО пишется на первый лист книги РЕПО.
 
 Private Const LOG_SHEET As String = "Лог"
 Private Const START_SHEET As String = "Запуск"
@@ -20,6 +20,7 @@ Public Sub Запуск()
     Dim repoPath As String
     Dim ratesPath As String
     Dim cemFolder As String
+    Dim couponPath As String
 
     PrepareLog
     brokerPath = PickFile("Отчет брокера")
@@ -43,14 +44,16 @@ Public Sub Запуск()
         Exit Sub
     End If
     cemFolder = PickFolder("Папка xml CEM03 и CEM21")
-    ЗапускПоПутям brokerPath, regPath, repoPath, ratesPath, cemFolder, False
+    couponPath = PickFile("Файл купонов")
+    ЗапускПоПутям brokerPath, regPath, repoPath, ratesPath, cemFolder, couponPath, False
 End Sub
 
-Public Sub ЗапускПоПутям(ByVal brokerPath As String, ByVal regPath As String, ByVal repoPath As String, ByVal ratesPath As String, ByVal cemFolder As String, ByVal silent As Boolean)
+Public Sub ЗапускПоПутям(ByVal brokerPath As String, ByVal regPath As String, ByVal repoPath As String, ByVal ratesPath As String, ByVal cemFolder As String, ByVal couponPath As String, ByVal silent As Boolean)
     Dim brokerWb As Workbook
     Dim regWb As Workbook
     Dim repoWb As Workbook
     Dim ratesWb As Workbook
+    Dim couponWb As Workbook
     Dim brokerWs As Worksheet
     Dim regWs As Worksheet
     Dim cem As Object
@@ -81,11 +84,16 @@ Public Sub ЗапускПоПутям(ByVal brokerPath As String, ByVal regPath 
     Else
         LogInfo "cem", "папка xml CEM не выбрана, режим торгов и границы не заполняются"
     End If
+    If Len(couponPath) > 0 Then
+        LogInfo "путь", "файл купонов: " & couponPath
+    Else
+        LogInfo "купон", "файл купонов не выбран, раздел купонов не заполняется"
+    End If
 
     stepName = "открытие файлов"
     Set brokerWb = Workbooks.Open(brokerPath, 0, True)
     Set regWb = Workbooks.Open(regPath, 0, False)
-    Set repoWb = Workbooks.Open(repoPath, 0, True)
+    Set repoWb = Workbooks.Open(repoPath, 0, False)
     Set ratesWb = Workbooks.Open(ratesPath, 0, True)
 
     Set brokerWs = FindBrokerSheet(brokerWb)
@@ -99,15 +107,26 @@ Public Sub ЗапускПоПутям(ByVal brokerPath As String, ByVal regPath 
     LogInfo "курсы", DescribeRates(ratesWb)
     stepName = "чтение курсов"
     Set rates = LoadRates(ratesWb)
-    LogInfo "репо", "регистр РЕПО в этом прогоне не меняется"
     stepName = "чтение CEM"
     Set cem = LoadCemFolder(cemFolder)
 
     stepName = "перенос сделок"
     changed = TransferDeals(brokerWs, regWs, cem, rates)
     If changed Then regWb.Save
+    stepName = "перенос РЕПО"
+    If TransferRepo(brokerWs, repoWb.Worksheets(1), cem, rates) Then repoWb.Save
+    If Len(couponPath) > 0 Then
+        stepName = "открытие файла купонов"
+        Set couponWb = Workbooks.Open(couponPath, 0, True)
+        stepName = "заполнение купонов"
+        If ApplyCoupons(couponWb.Worksheets(1), regWs, rates, ReadBrokerFio(brokerWs)) Then
+            changed = True
+            regWb.Save
+        End If
+    End If
 
 Done:
+    CloseBook couponWb
     CloseBook ratesWb
     CloseBook repoWb
     CloseBook regWb
@@ -121,6 +140,7 @@ Fail:
     errText = Err.Description
     LogStop "сбой макроса на шаге «" & stepName & "»: " & errText
     On Error Resume Next
+    CloseBook couponWb
     CloseBook ratesWb
     CloseBook repoWb
     CloseBook regWb
@@ -167,7 +187,6 @@ Private Function TransferDeals(ByVal brokerWs As Worksheet, ByVal regWs As Works
         Set deal = item
         ResolvePaper deal, sec2
         If IsReverse(deal) Then
-            LogDeal deal, "", "", "error", "продажа с обратным выкупом или РЕПО", "секция отчета для ног РЕПО не названа, в обычный регистр не пишется"
         ElseIf Not ApplyFx(deal, rates) Then
         ElseIf IsPurchase(deal) Then
             If WritePurchase(regWs, cols, deal, cem, clientCode) Then wrote = True
@@ -1447,6 +1466,12 @@ Private Function MapRegister(ByVal ws As Worksheet) As Object
     cols("nkdCoup1") = FindColNth(ws, headerRow, "выплате купона", "", 1)
     cols("nkdCoup2") = FindColNth(ws, headerRow, "выплате купона", "", 2)
     cols("nkdCoup3") = FindColNth(ws, headerRow, "выплате купона", "", 3)
+    cols("coupDate") = FindCol(ws, headerRow, "дата выплаты купона", "")
+    cols("coupRate") = FindCol(ws, headerRow, "курс|купон", "")
+    cols("coupCur") = FindCol(ws, headerRow, "валюта выплаты купона", "")
+    cols("coupSum") = FindCol(ws, headerRow, "сумма в валюте|выплат", "")
+    cols("coupOther") = FindCol(ws, headerRow, "иные доходы", "")
+    cols("coupDep") = FindCol(ws, headerRow, "купонным выплатам", "")
     cols("circ") = FindCol(ws, headerRow, "является обращ", "реализ")
     cols("marketLow") = FindCol(ws, headerRow, "нижняя граница", "реализ")
     cols("marketHigh") = FindCol(ws, headerRow, "верхняя граница", "реализ")
@@ -1621,12 +1646,17 @@ Private Function ReadSection(ByVal ws As Worksheet, ByVal mark As String, ByVal 
         deal("nkd") = NumVal(CellValue(ws, r, CLng(cols("nkd"))))
         deal("settleCur") = Trim$(CStr(CellValue(ws, r, CLng(cols("settle")))))
         deal("brokerComm") = NumVal(CellValue(ws, r, CLng(cols("comm"))))
+        deal("commCur") = Trim$(CStr(CellValue(ws, r, CLng(cols("commCur")))))
+        deal("gross") = NumVal(CellValue(ws, r, CLng(cols("gross"))))
         deal("exchComm") = NumVal(CellValue(ws, r, CLng(cols("exch"))))
         deal("venue") = Trim$(CStr(CellValue(ws, r, CLng(cols("venue")))))
         deal("kind") = Trim$(CStr(CellValue(ws, r, CLng(cols("kind")))))
         ParseWhen CellValue(ws, r, CLng(cols("when"))), deal
         deal("payDate") = DateVal(CellValue(ws, r, CLng(cols("cash"))))
         deal("secDate") = DateVal(CellValue(ws, r, CLng(cols("secs"))))
+        deal("payWhen") = DateTimeVal(CellValue(ws, r, CLng(cols("cash"))))
+        deal("secWhen") = DateTimeVal(CellValue(ws, r, CLng(cols("secs"))))
+        If CLng(cols("nkd")) = 0 And CDbl(deal("gross")) > 0 Then deal("nkd") = CDbl(deal("gross")) - CDbl(deal("amount"))
         result.Add deal
 NextDeal:
     Next r
@@ -1648,6 +1678,8 @@ Private Function BrokerCols(ByVal ws As Worksheet, ByVal headerRow As Long) As O
     cols("nkd") = HeaderColExact(ws, headerRow, "нкд")
     cols("settle") = HeaderCol(ws, headerRow, "валюта расчетов")
     cols("comm") = HeaderCol(ws, headerRow, "комиссия брокера")
+    cols("commCur") = HeaderCol(ws, headerRow, "валюта комиссии брокера")
+    cols("gross") = HeaderCol(ws, headerRow, "сумма сделки")
     cols("exch") = HeaderCol(ws, headerRow, "иная комиссия")
     cols("venue") = HeaderCol(ws, headerRow, "площадк")
     cols("kind") = HeaderCol(ws, headerRow, "вид сделки")
@@ -1689,6 +1721,8 @@ Private Function NewDeal() As Object
     d("nkd") = 0
     d("settleCur") = ""
     d("brokerComm") = 0
+    d("commCur") = ""
+    d("gross") = 0
     d("exchComm") = 0
     d("fx") = 1
     d("venue") = ""
@@ -1697,6 +1731,8 @@ Private Function NewDeal() As Object
     d("ticks") = 0
     d("payDate") = Empty
     d("secDate") = Empty
+    d("payWhen") = 0
+    d("secWhen") = 0
     d("nomCur") = ""
     d("nomAmt") = 0
     d("fxMode") = "plain"
@@ -3451,6 +3487,852 @@ End Sub
 Private Sub LogCancel(ByVal which As String)
     LogStop "отмена выбора файла: " & which & ". Регистры не менялись."
 End Sub
+
+Private Function TransferRepo(ByVal brokerWs As Worksheet, ByVal ws As Worksheet, ByVal cem As Object, ByVal rates As Object) As Boolean
+    Dim sec2 As Object
+    Dim sec4 As Collection
+    Dim sec5 As Collection
+    Dim item As Variant
+    Dim deal As Object
+    Dim groups As Object
+    Dim pack As Collection
+    Dim cols As Object
+    Dim key As Variant
+    Dim clientCode As String
+    Set groups = CreateObject("Scripting.Dictionary")
+    clientCode = ReadBrokerCode(brokerWs)
+    Set sec2 = ReadSection2(brokerWs)
+    Set cols = MapRepo(ws)
+    If cols Is Nothing Then
+        LogInfo "репо", "на первом листе РЕПО нет шапки «Номер сделки РЕПО»"
+        Exit Function
+    End If
+    Set sec4 = ReadSection(brokerWs, "4.", "совершен", False)
+    Set sec5 = ReadSection(brokerWs, "5.", "заключен", True)
+    For Each item In sec4
+        Set deal = item
+        If IsReverse(deal) Then AddRepoDeal groups, deal, sec2
+    Next item
+    For Each item In sec5
+        Set deal = item
+        If IsReverse(deal) Then AddRepoDeal groups, deal, sec2
+    Next item
+    For Each key In groups.Keys
+        Set pack = groups(key)
+        If WriteRepoGroup(ws, cols, pack, cem, rates, clientCode, brokerWs) Then TransferRepo = True
+    Next key
+End Function
+
+Private Sub AddRepoDeal(ByVal groups As Object, ByVal deal As Object, ByVal sec2 As Object)
+    Dim pack As Collection
+    ResolvePaper deal, sec2
+    If Not groups.Exists(CStr(deal("dealNo"))) Then
+        Set pack = New Collection
+        groups.Add CStr(deal("dealNo")), pack
+    End If
+    groups(CStr(deal("dealNo"))).Add deal
+End Sub
+
+Private Function WriteRepoGroup(ByVal ws As Worksheet, ByVal cols As Object, ByVal pack As Collection, ByVal cem As Object, ByVal rates As Object, ByVal clientCode As String, ByVal brokerWs As Worksheet) As Boolean
+    Dim i As Long
+    Dim deal As Object
+    Dim partNo As Long
+    Dim p1 As Object
+    Dim p2 As Object
+    Dim n1 As Long
+    Dim n2 As Long
+    Dim rowNum As Long
+    Dim fresh As Boolean
+    If pack.Count > 2 Then
+        Set deal = pack(1)
+        LogDeal deal, "", "", "error", "по номеру РЕПО больше двух строк", "сделка не записана"
+        Exit Function
+    End If
+    For i = 1 To pack.Count
+        Set deal = pack(i)
+        partNo = RepoPart(deal)
+        If partNo = 2 Then
+            n2 = n2 + 1
+            Set p2 = deal
+        Else
+            n1 = n1 + 1
+            Set p1 = deal
+        End If
+    Next i
+    If n1 > 1 Or n2 > 1 Then
+        Set deal = pack(1)
+        LogDeal deal, "", "", "error", "по номеру РЕПО две строки одной части", "сделка не записана"
+        Exit Function
+    End If
+    If Not p1 Is Nothing Then Set deal = p1 Else Set deal = p2
+    rowNum = FindRepoRow(ws, cols, CStr(deal("dealNo")))
+    fresh = (rowNum = 0)
+    If fresh Then rowNum = InsertRepoRow(ws, cols)
+    If rowNum = 0 Then
+        LogDeal deal, "", "", "error", "не удалось вставить строку РЕПО", ""
+        Exit Function
+    End If
+    If fresh Then FillRepoIdentity ws, cols, rowNum, deal, cem, clientCode, brokerWs
+    If Not p1 Is Nothing Then WriteRepoLeg ws, cols, rowNum, p1, 1, rates
+    If Not p2 Is Nothing Then WriteRepoLeg ws, cols, rowNum, p2, 2, rates
+    WriteRepoMoney ws, cols, rowNum, p1, p2, rates
+    WriteRepoSign ws, cols, rowNum, p1
+    LogDeal deal, "регистр РЕПО", "строка " & CStr(rowNum), "", "", ""
+    WriteRepoGroup = True
+End Function
+
+Private Function RepoPart(ByVal deal As Object) As Long
+    Dim text As String
+    text = LCase$(CStr(deal("kind")) & " " & CStr(deal("direction")))
+    If InStr(text, "2-я") > 0 Or InStr(text, "2 часть") > 0 Or InStr(text, "-2") > 0 Then
+        RepoPart = 2
+    ElseIf InStr(text, "1-я") > 0 Or InStr(text, "1 часть") > 0 Or InStr(text, "-1") > 0 Then
+        RepoPart = 1
+    ElseIf CStr(deal("section")) = "5" Then
+        RepoPart = 2
+    Else
+        RepoPart = 1
+    End If
+End Function
+
+Private Sub FillRepoIdentity(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As Long, ByVal deal As Object, ByVal cem As Object, ByVal clientCode As String, ByVal brokerWs As Worksheet)
+    Dim board As String
+    RepoPut ws, rowNum, ColOf(cols, "investor"), ReadBrokerFio(brokerWs)
+    If ColOf(cols, "resident") > 0 Then If Len(Trim$(CStr(ws.Cells(rowNum, ColOf(cols, "resident")).Value))) = 0 Then ws.Cells(rowNum, ColOf(cols, "resident")).Value = "ДА"
+    RepoPut ws, rowNum, ColOf(cols, "code"), CStr(deal("isin"))
+    RepoPut ws, rowNum, ColOf(cols, "issue"), IIf(Len(CStr(deal("secName"))) > 0, CStr(deal("secName")), CStr(deal("name")))
+    If IsRuble(CStr(deal("nomCur"))) Or Len(Trim$(CStr(deal("nomCur")))) = 0 Then
+        RepoNum ws, rowNum, ColOf(cols, "curNom"), 810
+    Else
+        RepoNum ws, rowNum, ColOf(cols, "curNom"), CurCode(CStr(deal("nomCur")), "RUR")
+    End If
+    RepoPut ws, rowNum, ColOf(cols, "dealNo"), CStr(deal("dealNo"))
+    board = CemBoardName(cem, CStr(deal("dealNo")), clientCode, deal("concl"))
+    If Len(board) > 0 Then
+        If Len(CemEqmBoard(cem, CStr(deal("dealNo")), clientCode, deal("concl"))) > 0 Then board = CemEqmBoard(cem, CStr(deal("dealNo")), clientCode, deal("concl"))
+    End If
+    RepoPut ws, rowNum, ColOf(cols, "mode"), board
+    If CDbl(deal("ticks")) > 0 Then
+        RepoWhen ws, rowNum, ColOf(cols, "concl"), CDate(deal("ticks")), True
+    Else
+        RepoWhen ws, rowNum, ColOf(cols, "concl"), deal("concl"), True
+    End If
+    RepoPut ws, rowNum, ColOf(cols, "circ"), "да"
+    RepoPut ws, rowNum, ColOf(cols, "counter"), "НКО НКЦ (АО)"
+    RepoPut ws, rowNum, ColOf(cols, "dep"), ""
+    RepoPut ws, rowNum, ColOf(cols, "paidInt"), ""
+End Sub
+
+Private Sub WriteRepoLeg(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As Long, ByVal deal As Object, ByVal partNo As Long, ByVal rates As Object)
+    Dim prefix As String
+    Dim rate As Double
+    Dim nominal As Double
+    prefix = CStr(partNo)
+    RepoPut ws, rowNum, ColOf(cols, "dir" & prefix), RepoDir(CStr(deal("direction")))
+    RepoWhen ws, rowNum, ColOf(cols, "in" & prefix), RepoWhenOf(deal, "secWhen", "secDate"), True
+    RepoWhen ws, rowNum, ColOf(cols, "pay" & prefix), RepoWhenOf(deal, "payDate", "payDate"), False
+    RepoNum ws, rowNum, ColOf(cols, "qty" & prefix), CDbl(deal("qty"))
+    nominal = CDbl(deal("nominal"))
+    If nominal <= 0 Then nominal = NumVal(ws.Cells(rowNum, ColOf(cols, "nom" & prefix)).Value)
+    RepoNum ws, rowNum, ColOf(cols, "nom" & prefix), nominal
+    RepoNum ws, rowNum, ColOf(cols, "price" & prefix), RepoPrice(deal, nominal)
+    ws.Cells(rowNum, ColOf(cols, "price" & prefix)).NumberFormat = "0.00000000"
+    RepoNum ws, rowNum, ColOf(cols, "cpr" & prefix), CurCode(CStr(deal("priceCur")), CStr(deal("settleCur")))
+    RepoNum ws, rowNum, ColOf(cols, "cst" & prefix), CurCode(CStr(deal("settleCur")), "RUR")
+    rate = RepoRate(deal, rates, partNo)
+    If rate > 0 Then
+        RepoNum ws, rowNum, ColOf(cols, "rate" & prefix), rate
+        ws.Cells(rowNum, ColOf(cols, "rate" & prefix)).NumberFormat = "0.0000"
+    Else
+        ws.Cells(rowNum, ColOf(cols, "rate" & prefix)).ClearContents
+    End If
+    RepoNum ws, rowNum, ColOf(cols, "nkd" & prefix), CDbl(deal("nkd"))
+End Sub
+
+Private Sub WriteRepoMoney(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As Long, ByVal firstLeg As Object, ByVal secondLeg As Object, ByVal rates As Object)
+    Dim when As Variant
+    Dim rub As Double
+    WriteRepoAmt ws, cols, rowNum, 1, firstLeg
+    WriteRepoAmt ws, cols, rowNum, 2, secondLeg
+    RepoFxFormula ws, cols, rowNum, "rub1", "amt1", "rate1"
+    RepoFxFormula ws, cols, rowNum, "rub2", "amt2", "rate2"
+    RepoFxFormula ws, cols, rowNum, "nkd1r", "nkd1", "rate1"
+    RepoFxFormula ws, cols, rowNum, "nkd2r", "nkd2", "rate2"
+    If Not firstLeg Is Nothing Then
+        when = firstLeg("payDate")
+        If Not IsDate(when) Then when = firstLeg("concl")
+        rub = CommInRub(CDbl(firstLeg("exchComm")), CStr(firstLeg("commCur")), rates, when)
+        RepoNum ws, rowNum, ColOf(cols, "exch"), rub
+        rub = CommInRub(CDbl(firstLeg("brokerComm")), CStr(firstLeg("commCur")), rates, when)
+        RepoNum ws, rowNum, ColOf(cols, "broker"), rub
+    End If
+End Sub
+
+Private Sub WriteRepoAmt(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As Long, ByVal partNo As Long, ByVal deal As Object)
+    Dim p As String
+    If deal Is Nothing Then Exit Sub
+    p = CStr(partNo)
+    If ColOf(cols, "amt" & p) = 0 Or ColOf(cols, "qty" & p) = 0 Or ColOf(cols, "price" & p) = 0 Then Exit Sub
+    If IsPercent(deal) And ColOf(cols, "nom" & p) > 0 Then
+        RepoFormula ws, rowNum, ColOf(cols, "amt" & p), "=ОКРУГЛ(" & ColLetter(ColOf(cols, "qty" & p)) & CStr(rowNum) & "*" & ColLetter(ColOf(cols, "nom" & p)) & CStr(rowNum) & "*" & ColLetter(ColOf(cols, "price" & p)) & CStr(rowNum) & "/100;2)"
+    Else
+        RepoFormula ws, rowNum, ColOf(cols, "amt" & p), "=ОКРУГЛ(" & ColLetter(ColOf(cols, "qty" & p)) & CStr(rowNum) & "*" & ColLetter(ColOf(cols, "price" & p)) & CStr(rowNum) & ";2)"
+    End If
+End Sub
+
+Private Sub WriteRepoSign(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As Long)
+    Dim x As String
+    Dim an As String
+    Dim am As String
+    Dim ad As String
+    Dim r As String
+    Dim t As String
+    Dim ae As String
+    Dim ag As String
+    If ColOf(cols, "expense") > 0 Then an = ColLetter(ColOf(cols, "expense")) & CStr(rowNum)
+    If ColOf(cols, "income") = 0 Or ColOf(cols, "expense") = 0 Then GoTo RepoLimits
+    If Len(Trim$(CStr(ws.Cells(rowNum, ColOf(cols, "dir1")).Value))) = 0 Then GoTo RepoLimits
+    r = ColLetter(ColOf(cols, "amt1")) & CStr(rowNum)
+    t = ColLetter(ColOf(cols, "nkd1")) & CStr(rowNum)
+    ae = ColLetter(ColOf(cols, "amt2")) & CStr(rowNum)
+    ag = ColLetter(ColOf(cols, "nkd2")) & CStr(rowNum)
+    ad = ColLetter(ColOf(cols, "rate2")) & CStr(rowNum)
+    am = ColLetter(ColOf(cols, "income")) & CStr(rowNum)
+    If StrComp(Trim$(CStr(ws.Cells(rowNum, ColOf(cols, "dir1")).Value)), "Покупка", vbTextCompare) = 0 Then
+        x = "(-" & r & "-" & t & "+" & ae & "+" & ag & ")*" & ad
+        RepoFormula ws, rowNum, ColOf(cols, "income"), "=ЕСЛИ(" & x & ">0;" & x & ";0)"
+        RepoFormula ws, rowNum, ColOf(cols, "expense"), "=ЕСЛИ(" & am & "=0;" & x & ";"""")"
+    Else
+        x = "(" & r & "+" & t & "-" & ae & "-" & ag & ")*" & ad
+        RepoFormula ws, rowNum, ColOf(cols, "expense"), "=ЕСЛИ(" & x & "<0;" & x & ";0)"
+        RepoFormula ws, rowNum, ColOf(cols, "income"), "=ЕСЛИ(" & an & "=0;" & x & ";"""")"
+    End If
+    If ColOf(cols, "base") > 0 And ColOf(cols, "exch") > 0 And ColOf(cols, "broker") > 0 Then
+        RepoFormula ws, rowNum, ColOf(cols, "base"), "=ЕСЛИ(" & am & "=0;" & an & "-" & ColLetter(ColOf(cols, "exch")) & CStr(rowNum) & "-" & ColLetter(ColOf(cols, "broker")) & CStr(rowNum) & ";" & am & "-" & ColLetter(ColOf(cols, "exch")) & CStr(rowNum) & "-" & ColLetter(ColOf(cols, "broker")) & CStr(rowNum) & ")"
+    End If
+RepoLimits:
+    If ColOf(cols, "rateRepo") > 0 And ColOf(cols, "expense") > 0 And ColOf(cols, "pay2") > 0 And ColOf(cols, "pay1") > 0 And ColOf(cols, "rub1") > 0 And ColOf(cols, "nkd1r") > 0 Then
+        RepoFormula ws, rowNum, ColOf(cols, "rateRepo"), "=ОКРУГЛ((-" & an & "/(" & ColLetter(ColOf(cols, "pay2")) & CStr(rowNum) & "-" & ColLetter(ColOf(cols, "pay1")) & CStr(rowNum) & ")*365*100/(" & ColLetter(ColOf(cols, "rub1")) & CStr(rowNum) & "+" & ColLetter(ColOf(cols, "nkd1r")) & CStr(rowNum) & "));2)"
+    End If
+    If ColOf(cols, "limRub") > 0 Then If Left$(CStr(ws.Cells(rowNum, ColOf(cols, "limRub")).Formula), 1) <> "=" Then RepoFormula ws, rowNum, ColOf(cols, "limRub"), "=16,5*1,8"
+    If ColOf(cols, "limFx") > 0 Then If Left$(CStr(ws.Cells(rowNum, ColOf(cols, "limFx")).Formula), 1) <> "=" Then RepoFormula ws, rowNum, ColOf(cols, "limFx"), "=16,5*0,8"
+End Sub
+
+Private Function MapRepo(ByVal ws As Worksheet) As Object
+    Dim cols As Object
+    Dim headerRow As Long
+    Dim r As Long
+    For r = 1 To 40
+        If HeaderCol(ws, r, "номер сделки репо") > 0 Then
+            headerRow = r
+            Exit For
+        End If
+    Next r
+    If headerRow = 0 Then Exit Function
+    Set cols = CreateObject("Scripting.Dictionary")
+    cols("header") = headerRow
+    cols("investor") = FindCol(ws, headerRow, "инвестор", "")
+    cols("resident") = FindCol(ws, headerRow, "резидент", "")
+    cols("code") = FindCol(ws, headerRow, "код ц/б", "")
+    cols("issue") = FindCol(ws, headerRow, "выпуск", "")
+    cols("curNom") = FindCol(ws, headerRow, "валюты номинала", "")
+    cols("dealNo") = FindCol(ws, headerRow, "номер|сделк|репо", "")
+    cols("mode") = FindCol(ws, headerRow, "режим", "")
+    cols("concl") = FindCol(ws, headerRow, "дата|заключен", "")
+    cols("dir1") = FindColNth(ws, headerRow, "направление", "", 1)
+    cols("dir2") = FindColNth(ws, headerRow, "направление", "", 2)
+    cols("in1") = FindColNth(ws, headerRow, "поступлен", "", 1)
+    cols("in2") = FindColNth(ws, headerRow, "поступлен", "", 2)
+    cols("pay1") = FindColNth(ws, headerRow, "дата|оплат", "курс", 1)
+    cols("pay2") = FindColNth(ws, headerRow, "дата|оплат", "курс", 2)
+    cols("qty1") = FindColNth(ws, headerRow, "количеств", "", 1)
+    cols("qty2") = FindColNth(ws, headerRow, "количеств", "", 2)
+    cols("nom1") = FindColNth(ws, headerRow, "номинал", "валют", 1)
+    cols("nom2") = FindColNth(ws, headerRow, "номинал", "валют", 2)
+    cols("price1") = FindColNth(ws, headerRow, "цена сделки", "", 1)
+    cols("price2") = FindColNth(ws, headerRow, "цена сделки", "", 2)
+    cols("cpr1") = FindColNth(ws, headerRow, "валюта цены", "", 1)
+    cols("cpr2") = FindColNth(ws, headerRow, "валюта цены", "", 2)
+    cols("cst1") = FindColNth(ws, headerRow, "валюта расчет", "", 1)
+    cols("cst2") = FindColNth(ws, headerRow, "валюта расчет", "", 2)
+    cols("rate1") = FindColNth(ws, headerRow, "курс", "ключев|ставк", 1)
+    cols("rate2") = FindColNth(ws, headerRow, "курс", "ключев|ставк", 2)
+    cols("amt1") = FindColNth(ws, headerRow, "сумма в валюте", "нкд", 1)
+    cols("amt2") = FindColNth(ws, headerRow, "сумма в валюте", "нкд", 2)
+    cols("rub1") = FindColNth(ws, headerRow, "сумма|руб", "нкд|налог|убыт", 1)
+    cols("rub2") = FindColNth(ws, headerRow, "сумма|руб", "нкд|налог|убыт", 2)
+    cols("nkd1") = FindColNth(ws, headerRow, "нкд|уплач", "", 1)
+    cols("nkd1r") = FindColNth(ws, headerRow, "нкд|уплач", "", 2)
+    cols("nkd2") = FindColNth(ws, headerRow, "нкд|получен", "", 1)
+    cols("nkd2r") = FindColNth(ws, headerRow, "нкд|получен", "", 2)
+    If CLng(cols("amt1")) = 0 Then cols("amt1") = FindColNth(ws, headerRow, "сумма в валюте", "", 1)
+    If CLng(cols("amt2")) = 0 Then cols("amt2") = FindColNth(ws, headerRow, "сумма в валюте", "", 3)
+    If CLng(cols("rub1")) = 0 Then cols("rub1") = FindColNth(ws, headerRow, "сумма|руб", "", 1)
+    If CLng(cols("rub2")) = 0 Then cols("rub2") = FindColNth(ws, headerRow, "сумма|руб", "", 3)
+    cols("income") = FindCol(ws, headerRow, "доходы в виде", "1537")
+    cols("expense") = FindCol(ws, headerRow, "расходы в виде", "211|ограничен")
+    cols("exch") = FindCol(ws, headerRow, "комиссия|бирж", "")
+    cols("broker") = FindCol(ws, headerRow, "комиссия брокера", "бирж")
+    cols("dep") = FindCol(ws, headerRow, "депозитар", "")
+    cols("base") = FindCol(ws, headerRow, "налоговая база", "")
+    cols("counter") = FindCol(ws, headerRow, "контрагент по сделке", "")
+    cols("circ") = FindCol(ws, headerRow, "обращающ", "")
+    cols("rateRepo") = FindCol(ws, headerRow, "фактическая процентная", "")
+    cols("limRub") = FindCol(ws, headerRow, "1,8", "")
+    If CLng(cols("limRub")) = 0 Then cols("limRub") = FindCol(ws, headerRow, "1.8", "")
+    cols("limFx") = FindCol(ws, headerRow, "0,8", "")
+    If CLng(cols("limFx")) = 0 Then cols("limFx") = FindCol(ws, headerRow, "0.8", "")
+    cols("paidInt") = FindCol(ws, headerRow, "уплаченных процентов", "")
+    Set MapRepo = cols
+End Function
+
+Private Function FindRepoRow(ByVal ws As Worksheet, ByVal cols As Object, ByVal dealNo As String) As Long
+    Dim r As Long
+    Dim lastRow As Long
+    Dim col As Long
+    col = ColOf(cols, "dealNo")
+    If col = 0 Then Exit Function
+    lastRow = ws.Cells(ws.Rows.Count, col).End(xlUp).Row
+    For r = CLng(cols("header")) + 1 To lastRow
+        If StrComp(IdText(ws.Cells(r, col).Value), dealNo, vbTextCompare) = 0 Then
+            FindRepoRow = r
+            Exit Function
+        End If
+    Next r
+End Function
+
+Private Function InsertRepoRow(ByVal ws As Worksheet, ByVal cols As Object) As Long
+    Dim r As Long
+    Dim lastRow As Long
+    Dim total As Long
+    Dim tmpl As Long
+    Dim col As Long
+    col = ColOf(cols, "dealNo")
+    lastRow = ws.Cells(ws.Rows.Count, col).End(xlUp).Row
+    For r = CLng(cols("header")) + 1 To lastRow + 5
+        If SheetTotalAt(ws, r) Then
+            total = r
+            Exit For
+        End If
+        If Len(IdText(ws.Cells(r, col).Value)) > 0 Then tmpl = r
+    Next r
+    If total = 0 Then total = lastRow + 1
+    InsertDataRow ws, total
+    InsertRepoRow = total
+    If tmpl > 0 Then
+        ws.Rows(tmpl).Copy Destination:=ws.Rows(total)
+        If ColOf(cols, "dep") > 0 Then ws.Cells(total, ColOf(cols, "dep")).ClearContents
+        If ColOf(cols, "paidInt") > 0 Then ws.Cells(total, ColOf(cols, "paidInt")).ClearContents
+    End If
+End Function
+
+Private Function RepoPrice(ByVal deal As Object, ByVal nominal As Double) As Double
+    If CDbl(deal("qty")) <= 0 Then Exit Function
+    If IsPercent(deal) And nominal > 0 Then
+        RepoPrice = CDbl(deal("amount")) / CDbl(deal("qty")) / nominal * 100
+    Else
+        RepoPrice = CDbl(deal("amount")) / CDbl(deal("qty"))
+    End If
+End Function
+
+Private Function RepoRate(ByVal deal As Object, ByVal rates As Object, ByVal partNo As Long) As Double
+    Dim cur As String
+    cur = UCase$(Trim$(CStr(deal("settleCur"))))
+    If Len(cur) = 0 Or IsRuble(cur) Then
+        RepoRate = 1
+        Exit Function
+    End If
+    If partNo = 1 Then
+        RepoRate = LookupRate(rates, cur, deal("concl"))
+    Else
+        RepoRate = LookupRate(rates, cur, deal("payDate"))
+    End If
+End Function
+
+Private Function RepoDir(ByVal text As String) As String
+    Dim t As String
+    t = LCase$(text)
+    If InStr(t, "покуп") > 0 Then
+        RepoDir = "Покупка"
+    ElseIf InStr(t, "прода") > 0 Then
+        RepoDir = "Продажа"
+    Else
+        RepoDir = text
+    End If
+End Function
+
+Private Function RepoWhenOf(ByVal deal As Object, ByVal whenKey As String, ByVal dateKey As String) As Variant
+    On Error Resume Next
+    If CDbl(deal(whenKey)) > 0 Then
+        RepoWhenOf = CDate(deal(whenKey))
+        Exit Function
+    End If
+    On Error GoTo 0
+    RepoWhenOf = deal(dateKey)
+End Function
+
+Private Function CommInRub(ByVal amount As Double, ByVal cur As String, ByVal rates As Object, ByVal when As Variant) As Double
+    Dim rate As Double
+    If amount = 0 Then Exit Function
+    If Len(Trim$(cur)) = 0 Or IsRuble(cur) Then
+        CommInRub = amount
+        Exit Function
+    End If
+    rate = LookupRate(rates, cur, when)
+    If rate <= 0 Then Exit Function
+    CommInRub = CDbl(Application.WorksheetFunction.Round(amount * rate, 2))
+End Function
+
+Private Sub RepoFxFormula(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As Long, ByVal destKey As String, ByVal srcKey As String, ByVal rateKey As String)
+    If ColOf(cols, destKey) = 0 Or ColOf(cols, srcKey) = 0 Or ColOf(cols, rateKey) = 0 Then Exit Sub
+    RepoFormula ws, rowNum, ColOf(cols, destKey), "=ОКРУГЛ(" & ColLetter(ColOf(cols, srcKey)) & CStr(rowNum) & "*" & ColLetter(ColOf(cols, rateKey)) & CStr(rowNum) & ";2)"
+End Sub
+
+Private Sub RepoFormula(ByVal ws As Worksheet, ByVal rowNum As Long, ByVal col As Long, ByVal formulaText As String)
+    If col < 1 Or Len(formulaText) = 0 Then Exit Sub
+    On Error Resume Next
+    ws.Cells(rowNum, col).FormulaLocal = formulaText
+    On Error GoTo 0
+End Sub
+
+Private Sub RepoPut(ByVal ws As Worksheet, ByVal rowNum As Long, ByVal col As Long, ByVal text As String)
+    If col < 1 Then Exit Sub
+    ws.Cells(rowNum, col).Value = text
+End Sub
+
+Private Sub RepoNum(ByVal ws As Worksheet, ByVal rowNum As Long, ByVal col As Long, ByVal value As Double)
+    If col < 1 Then Exit Sub
+    ws.Cells(rowNum, col).Value = value
+End Sub
+
+Private Sub RepoWhen(ByVal ws As Worksheet, ByVal rowNum As Long, ByVal col As Long, ByVal value As Variant, ByVal withTime As Boolean)
+    If col < 1 Then Exit Sub
+    If IsEmpty(value) Then Exit Sub
+    If Not IsDate(value) Then Exit Sub
+    If CDate(value) = 0 Then Exit Sub
+    If withTime Then
+        ws.Cells(rowNum, col).Value = value
+        ws.Cells(rowNum, col).NumberFormat = "DD.MM.YYYY HH:MM"
+    Else
+        ws.Cells(rowNum, col).Value = DateValue(value)
+        ws.Cells(rowNum, col).NumberFormat = "DD.MM.YYYY"
+    End If
+End Sub
+
+Private Function ApplyCoupons(ByVal coupWs As Worksheet, ByVal regWs As Worksheet, ByVal rates As Object, ByVal brokerFio As String) As Boolean
+    Dim cols As Object
+    Dim map As Object
+    Dim grouped As Object
+    Dim clientShort As String
+    Dim lastRow As Long
+    Dim r As Long
+    Dim mark As String
+    Dim fio As String
+    Dim isin As String
+    Dim payDate As Variant
+    Dim bankDate As Variant
+    Dim qty As Double
+    Dim amount As Double
+    Dim cur As String
+    Dim account As String
+    Dim key As String
+    Dim item As Variant
+    Dim keys As Variant
+    Dim i As Long
+    Dim j As Long
+    clientShort = ShortFio(brokerFio)
+    If Len(clientShort) = 0 Then
+        LogInfo "купон", "в отчёте нет ФИО, файл купонов не разобран"
+        Exit Function
+    End If
+    Set cols = MapRegister(regWs)
+    If cols Is Nothing Then Exit Function
+    Set map = CouponFileCols(coupWs)
+    If map Is Nothing Then
+        LogInfo "купон", "в файле купонов нет шапки ISIN и депонента"
+        Exit Function
+    End If
+    If ColOf(cols, "coupDate") = 0 Or ColOf(cols, "coupSum") = 0 Then
+        LogInfo "купон", "в регистре нет блока «Дата выплаты купона на брокерский счет»"
+        Exit Function
+    End If
+    lastRow = coupWs.Cells(coupWs.Rows.Count, CLng(map("isin"))).End(xlUp).Row
+    Set grouped = CreateObject("Scripting.Dictionary")
+    For r = 2 To lastRow
+        mark = LCase$(Trim$(CStr(coupWs.Cells(r, CLng(map("fl"))).Value)))
+        If Left$(mark, 1) <> "ф" Then GoTo NextCoup
+        fio = ShortFio(CStr(coupWs.Cells(r, CLng(map("fio"))).Value))
+        If StrComp(fio, clientShort, vbTextCompare) <> 0 Then GoTo NextCoup
+        isin = Trim$(CStr(coupWs.Cells(r, CLng(map("isin"))).Value))
+        If Len(isin) = 0 Then GoTo NextCoup
+        payDate = DateVal(coupWs.Cells(r, CLng(map("pay"))).Value)
+        bankDate = DateVal(coupWs.Cells(r, CLng(map("bank"))).Value)
+        If Not IsDate(payDate) Or Not IsDate(bankDate) Then GoTo NextCoup
+        qty = NumVal(coupWs.Cells(r, CLng(map("qty"))).Value)
+        amount = NumVal(coupWs.Cells(r, CLng(map("sum"))).Value)
+        cur = Trim$(CStr(coupWs.Cells(r, CLng(map("cur"))).Value))
+        account = Trim$(CStr(coupWs.Cells(r, CLng(map("account"))).Value))
+        key = isin & "|" & Format$(payDate, "yyyymmdd") & "|" & IIf(Left$(account, 3) = "306", "306", "other")
+        If Not grouped.Exists(key) Then
+            grouped.Add key, isin & "|" & CStr(CDbl(payDate)) & "|" & CStr(CDbl(bankDate)) & "|" & cur & "|" & IIf(Left$(account, 3) = "306", "306", "other") & "|0|0"
+        End If
+        grouped(key) = AddCoupTotals(CStr(grouped(key)), qty, amount)
+NextCoup:
+    Next r
+    If grouped.Count = 0 Then Exit Function
+    keys = grouped.Keys
+    For i = LBound(keys) To UBound(keys) - 1
+        For j = i + 1 To UBound(keys)
+            If CoupKeyDate(CStr(grouped(keys(j)))) < CoupKeyDate(CStr(grouped(keys(i)))) Then
+                key = keys(i)
+                keys(i) = keys(j)
+                keys(j) = key
+            End If
+        Next j
+    Next i
+    For i = LBound(keys) To UBound(keys)
+        If WriteOneCoupon(regWs, cols, rates, CStr(grouped(keys(i)))) Then ApplyCoupons = True
+    Next i
+End Function
+
+Private Function CouponFileCols(ByVal ws As Worksheet) As Object
+    Dim cols As Object
+    Set cols = CreateObject("Scripting.Dictionary")
+    cols("isin") = HeaderCol(ws, 1, "isin")
+    cols("qty") = HeaderCol(ws, 1, "кол-во")
+    If CLng(cols("qty")) = 0 Then cols("qty") = HeaderCol(ws, 1, "количество")
+    cols("sum") = CouponSumCol(ws)
+    cols("cur") = HeaderCol(ws, 1, "валюта")
+    cols("pay") = HeaderCol(ws, 1, "дата выплаты депоненту")
+    cols("bank") = HeaderCol(ws, 1, "дата поступления")
+    cols("fl") = HeaderCol(ws, 1, "фл")
+    cols("fio") = HeaderCol(ws, 1, "депонент")
+    cols("account") = HeaderCol(ws, 1, "счета выплаты")
+    If CLng(cols("account")) = 0 Then cols("account") = HeaderCol(ws, 1, "счета")
+    If CLng(cols("isin")) = 0 Or CLng(cols("fio")) = 0 Or CLng(cols("sum")) = 0 Or CLng(cols("pay")) = 0 Or CLng(cols("bank")) = 0 Then Exit Function
+    Set CouponFileCols = cols
+End Function
+
+Private Function CouponSumCol(ByVal ws As Worksheet) As Long
+    Dim c As Long
+    Dim text As String
+    For c = 1 To 40
+        text = LCase$(Trim$(CStr(ws.Cells(1, c).Value)))
+        If InStr(text, "сумма") > 0 And InStr(text, "за 1") = 0 And InStr(text, "налог") = 0 And InStr(text, "перечисл") = 0 Then
+            CouponSumCol = c
+            Exit Function
+        End If
+    Next c
+End Function
+
+Private Function AddCoupTotals(ByVal packed As String, ByVal qty As Double, ByVal amount As Double) As String
+    Dim parts() As String
+    parts = Split(packed, "|")
+    parts(5) = CStr(NumVal(parts(5)) + qty)
+    parts(6) = CStr(NumVal(parts(6)) + amount)
+    AddCoupTotals = Join(parts, "|")
+End Function
+
+Private Function CoupKeyDate(ByVal packed As String) As Double
+    Dim parts() As String
+    parts = Split(packed, "|")
+    CoupKeyDate = CDbl(parts(1))
+End Function
+
+Private Function WriteOneCoupon(ByVal ws As Worksheet, ByVal cols As Object, ByVal rates As Object, ByVal packed As String) As Boolean
+    Dim parts() As String
+    Dim isin As String
+    Dim payDate As Date
+    Dim bankDate As Date
+    Dim cur As String
+    Dim kind As String
+    Dim qty As Double
+    Dim amount As Double
+    Dim held As Double
+    Dim rowNum As Long
+    Dim fx As Double
+    Dim moved As Double
+    Dim sumCol As Long
+    Dim rubCol As Long
+    Dim moveCol As Long
+    parts = Split(packed, "|")
+    isin = parts(0)
+    payDate = CDate(CDbl(parts(1)))
+    bankDate = CDate(CDbl(parts(2)))
+    cur = parts(3)
+    kind = parts(4)
+    qty = NumVal(parts(5))
+    amount = NumVal(parts(6))
+    rowNum = FirstIsinRow(ws, cols, isin)
+    If rowNum = 0 Then
+        LogInfo "купон", "ISIN " & isin & " в регистре нет, выплата " & Format$(payDate, "dd.mm.yyyy") & " не записана"
+        Exit Function
+    End If
+    If CouponDateListed(ws.Cells(rowNum, ColOf(cols, "coupDate")).Value, payDate) Then Exit Function
+    held = HeldQty(ws, cols, isin, bankDate)
+    If Abs(held - qty) > 0.001 Then
+        LogInfo "купон", "ISIN " & isin & ", поступление " & Format$(bankDate, "dd.mm.yyyy") & ": в файле " & NumText(qty) & " шт., в регистре " & NumText(held) & ". Выплата не записана"
+        Exit Function
+    End If
+    If IsRuble(cur) Or Len(cur) = 0 Then
+        fx = 1
+    Else
+        fx = LookupRate(rates, cur, payDate)
+        If fx <= 0 Then
+            LogInfo "купон", "нет курса " & cur & " на " & Format$(payDate, "dd.mm.yyyy") & ", ISIN " & isin
+            Exit Function
+        End If
+    End If
+    moved = MoveCouponNkd(ws, cols, isin, bankDate, qty)
+    sumCol = ColOf(cols, "coupSum")
+    rubCol = sumCol + 1
+    moveCol = sumCol + 3
+    If kind = "306" Then
+        AppendCouponDate ws.Cells(rowNum, ColOf(cols, "coupDate")), payDate
+        AppendPaySum ws.Cells(rowNum, sumCol), amount
+        If ColOf(cols, "coupCur") > 0 Then ws.Cells(rowNum, ColOf(cols, "coupCur")).Value = CurCode(cur, "RUR")
+        If ColOf(cols, "coupRate") > 0 Then ws.Cells(rowNum, ColOf(cols, "coupRate")).Value = fx
+        EnsureCoupFormulas ws, rowNum, sumCol, rubCol, moveCol, ColOf(cols, "coupRate")
+        AddCellNumber ws.Cells(rowNum, moveCol), moved
+    Else
+        AddCellNumber ws.Cells(rowNum, ColOf(cols, "coupOther")), CDbl(Application.WorksheetFunction.Round(amount * fx, 2))
+        AddCellNumber ws.Cells(rowNum, ColOf(cols, "coupDep")), moved
+        AppendCouponDate ws.Cells(rowNum, ColOf(cols, "coupDate")), payDate
+    End If
+    WriteOneCoupon = True
+    LogInfo "купон", "ISIN " & isin & ", выплата " & Format$(payDate, "dd.mm.yyyy") & ", счёт " & kind & ", сумма " & NumText(amount)
+End Function
+
+Private Sub EnsureCoupFormulas(ByVal ws As Worksheet, ByVal rowNum As Long, ByVal sumCol As Long, ByVal rubCol As Long, ByVal moveCol As Long, ByVal rateCol As Long)
+    Dim rubL As String
+    Dim sumL As String
+    Dim rateL As String
+    Dim moveL As String
+    If rubCol < 1 Or rateCol < 1 Then Exit Sub
+    sumL = ColLetter(sumCol) & CStr(rowNum)
+    rateL = ColLetter(rateCol) & CStr(rowNum)
+    rubL = ColLetter(rubCol) & CStr(rowNum)
+    moveL = ColLetter(moveCol) & CStr(rowNum)
+    If Left$(CStr(ws.Cells(rowNum, rubCol).Formula), 1) <> "=" Then
+        RepoFormula ws, rowNum, rubCol, "=" & sumL & "*" & rateL
+    End If
+    If moveCol > rubCol Then
+        If Left$(CStr(ws.Cells(rowNum, rubCol + 1).Formula), 1) <> "=" Then
+            RepoFormula ws, rowNum, rubCol + 1, "=ЕСЛИ(" & rubL & "=0;0;" & rubL & "-" & moveL & ")"
+        End If
+    End If
+End Sub
+
+Private Function MoveCouponNkd(ByVal ws As Worksheet, ByVal cols As Object, ByVal isin As String, ByVal bankDate As Date, ByVal need As Double) As Double
+    Dim rows() As Long
+    Dim n As Long
+    Dim i As Long
+    Dim j As Long
+    Dim rowNum As Long
+    Dim held As Double
+    Dim take As Double
+    Dim leftNeed As Double
+    Dim src As Double
+    Dim moved As Double
+    Dim k As Long
+    Dim srcCols(1 To 3) As Long
+    Dim dstCols(1 To 3) As Long
+    n = CollectHeldRows(ws, cols, isin, bankDate, rows)
+    For i = 1 To n - 1
+        For j = i + 1 To n
+            If CouponPurchaseDate(ws, cols, rows(j)) < CouponPurchaseDate(ws, cols, rows(i)) Then
+                rowNum = rows(i)
+                rows(i) = rows(j)
+                rows(j) = rowNum
+            End If
+        Next j
+    Next i
+    srcCols(1) = ColOf(cols, "nkd1")
+    srcCols(2) = ColOf(cols, "nkd2")
+    srcCols(3) = ColOf(cols, "nkd3")
+    dstCols(1) = ColOf(cols, "nkdCoup1")
+    dstCols(2) = ColOf(cols, "nkdCoup2")
+    dstCols(3) = ColOf(cols, "nkdCoup3")
+    leftNeed = need
+    For i = 1 To n
+        If leftNeed <= 0.0000001 Then Exit For
+        rowNum = rows(i)
+        held = HeldOnRow(ws, cols, rowNum, bankDate)
+        If held <= 0 Then GoTo NextHeld
+        take = held
+        If take > leftNeed Then take = leftNeed
+        For k = 1 To 3
+            If srcCols(k) < 1 Or dstCols(k) < 1 Then GoTo NextNkd
+            src = NumVal(ws.Cells(rowNum, srcCols(k)).Value)
+            If take >= held - 0.0000001 Then
+                moved = src
+            Else
+                moved = CDbl(Application.WorksheetFunction.Round(src * take / held, 2))
+            End If
+            ws.Cells(rowNum, srcCols(k)).Value = CDbl(Application.WorksheetFunction.Round(src - moved, 2))
+            ws.Cells(rowNum, dstCols(k)).Value = CDbl(Application.WorksheetFunction.Round(NumVal(ws.Cells(rowNum, dstCols(k)).Value) + moved, 2))
+            If k = 3 Then MoveCouponNkd = MoveCouponNkd + moved
+NextNkd:
+        Next k
+        leftNeed = leftNeed - take
+NextHeld:
+    Next i
+End Function
+
+Private Function CollectHeldRows(ByVal ws As Worksheet, ByVal cols As Object, ByVal isin As String, ByVal bankDate As Date, ByRef rows() As Long) As Long
+    Dim r As Long
+    Dim n As Long
+    Dim codeCol As Long
+    codeCol = ColOf(cols, "code")
+    n = 0
+    For r = CLng(cols("firstData")) To ws.Cells(ws.Rows.Count, codeCol).End(xlUp).Row
+        If StrComp(Trim$(CStr(ws.Cells(r, codeCol).Value)), isin, vbTextCompare) <> 0 Then GoTo NextCollect
+        If HeldOnRow(ws, cols, r, bankDate) <= 0 Then GoTo NextCollect
+        n = n + 1
+        ReDim Preserve rows(1 To n)
+        rows(n) = r
+NextCollect:
+    Next r
+    CollectHeldRows = n
+End Function
+
+Private Function HeldQty(ByVal ws As Worksheet, ByVal cols As Object, ByVal isin As String, ByVal bankDate As Date) As Double
+    Dim rows() As Long
+    Dim n As Long
+    Dim i As Long
+    n = CollectHeldRows(ws, cols, isin, bankDate, rows)
+    For i = 1 To n
+        HeldQty = HeldQty + HeldOnRow(ws, cols, rows(i), bankDate)
+    Next i
+End Function
+
+Private Function HeldOnRow(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As Long, ByVal bankDate As Date) As Double
+    Dim bought As Variant
+    Dim sold As Variant
+    Dim qty As Double
+    bought = CouponPurchaseDate(ws, cols, rowNum)
+    If Not IsDate(bought) Then Exit Function
+    If CDate(bought) >= bankDate Then Exit Function
+    qty = NumVal(CellByKey(ws, cols, rowNum, "qtyFact"))
+    If qty <= 0 Then qty = NumVal(CellByKey(ws, cols, rowNum, "qtyInit"))
+    sold = CouponSaleDate(ws, cols, rowNum)
+    If IsDate(sold) Then
+        If CDate(sold) < bankDate Then Exit Function
+    End If
+    HeldOnRow = qty
+End Function
+
+Private Function CouponPurchaseDate(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As Long) As Variant
+    CouponPurchaseDate = ws.Cells(rowNum, ColOf(cols, "dateRight")).Value
+    If Not IsDate(CouponPurchaseDate) Then CouponPurchaseDate = Empty
+End Function
+
+Private Function CouponSaleDate(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As Long) As Variant
+    Dim c1 As Long
+    Dim c2 As Long
+    Dim d1 As Variant
+    Dim d2 As Variant
+    c1 = ColOf(cols, "saleRight")
+    c2 = ColOf(cols, "saleCash")
+    If c1 > c2 And c2 > 0 Then
+        d1 = c1
+        c1 = c2
+        c2 = d1
+    End If
+    If c1 > 0 Then d1 = ws.Cells(rowNum, c1).Value
+    If c2 > 0 Then d2 = ws.Cells(rowNum, c2).Value
+    If IsDate(d1) And IsDate(d2) Then
+        CouponSaleDate = d1
+    ElseIf IsDate(d1) Then
+        CouponSaleDate = d1
+    ElseIf IsDate(d2) Then
+        CouponSaleDate = d2
+    Else
+        CouponSaleDate = Empty
+    End If
+End Function
+
+Private Function FirstIsinRow(ByVal ws As Worksheet, ByVal cols As Object, ByVal isin As String) As Long
+    Dim r As Long
+    Dim codeCol As Long
+    codeCol = ColOf(cols, "code")
+    For r = CLng(cols("firstData")) To ws.Cells(ws.Rows.Count, codeCol).End(xlUp).Row
+        If StrComp(Trim$(CStr(ws.Cells(r, codeCol).Value)), isin, vbTextCompare) = 0 Then
+            FirstIsinRow = r
+            Exit Function
+        End If
+    Next r
+End Function
+
+Private Function CouponDateListed(ByVal raw As Variant, ByVal payDate As Date) As Boolean
+    Dim text As String
+    Dim parts() As String
+    Dim i As Long
+    Dim d As Variant
+    text = Trim$(CStr(raw))
+    If Len(text) = 0 Then Exit Function
+    parts = Split(Replace$(text, " ", ""), ",")
+    For i = LBound(parts) To UBound(parts)
+        d = DateFromDots(parts(i))
+        If d <> 0 Then
+            If CDate(d) >= payDate Then
+                CouponDateListed = True
+                Exit Function
+            End If
+        End If
+    Next i
+End Function
+
+Private Sub AppendCouponDate(ByVal cell As Range, ByVal payDate As Date)
+    Dim text As String
+    Dim piece As String
+    piece = Format$(payDate, "dd.mm.yyyy")
+    text = Trim$(CStr(cell.Value))
+    If Len(text) = 0 Then
+        cell.Value = piece
+    Else
+        cell.Value = text & "," & piece
+    End If
+    cell.NumberFormat = "@"
+End Sub
+
+Private Sub AppendPaySum(ByVal cell As Range, ByVal amount As Double)
+    Dim f As String
+    Dim piece As String
+    piece = Replace$(Format$(amount, "0.00"), ".", ",")
+    On Error Resume Next
+    f = CStr(cell.FormulaLocal)
+    On Error GoTo 0
+    If Left$(f, 1) = "=" Then
+        cell.FormulaLocal = f & "+" & piece
+    ElseIf Len(Trim$(CStr(cell.Value))) = 0 Or NumVal(cell.Value) = 0 Then
+        cell.FormulaLocal = "=" & piece
+    Else
+        cell.FormulaLocal = "=" & Replace$(Format$(NumVal(cell.Value), "0.00"), ".", ",") & "+" & piece
+    End If
+End Sub
+
+Private Sub AddCellNumber(ByVal cell As Range, ByVal amount As Double)
+    If cell.Column < 1 Then Exit Sub
+    cell.Value = CDbl(Application.WorksheetFunction.Round(NumVal(cell.Value) + amount, 2))
+End Sub
+
+Private Function ShortFio(ByVal text As String) As String
+    Dim words() As String
+    Dim i As Long
+    text = Trim$(text)
+    If InStr(text, "/") > 0 Then text = Trim$(Left$(text, InStr(text, "/") - 1))
+    text = Replace$(text, "  ", " ")
+    If Len(text) = 0 Then Exit Function
+    words = Split(text, " ")
+    If UBound(words) >= 2 Then
+        If InStr(words(1), ".") = 0 And InStr(words(2), ".") = 0 Then
+            ShortFio = words(0) & " " & Left$(words(1), 1) & "." & Left$(words(2), 1) & "."
+            Exit Function
+        End If
+    End If
+    ShortFio = text
+End Function
 
 Private Function PickFile(ByVal title As String) As String
     With Application.FileDialog(3)
