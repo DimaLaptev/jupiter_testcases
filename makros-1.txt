@@ -3576,7 +3576,7 @@ Private Function WriteRepoGroup(ByVal ws As Worksheet, ByVal cols As Object, ByV
     If Not p1 Is Nothing Then WriteRepoLeg ws, cols, rowNum, p1, 1, rates
     If Not p2 Is Nothing Then WriteRepoLeg ws, cols, rowNum, p2, 2, rates
     WriteRepoMoney ws, cols, rowNum, p1, p2, rates
-    WriteRepoSign ws, cols, rowNum, p1
+    WriteRepoSign ws, cols, rowNum
     LogDeal deal, "регистр РЕПО", "строка " & CStr(rowNum), "", "", ""
     WriteRepoGroup = True
 End Function
