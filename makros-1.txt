@@ -90,15 +90,18 @@ Private Sub RunBatch(ByVal brokers As Collection, ByVal regPath As String, ByVal
     Dim oldAlerts As Boolean
     Dim oldScreen As Boolean
     Dim oldEvents As Boolean
+    Dim oldCalc As XlCalculation
     Dim errText As String
 
     On Error GoTo Fail
     oldAlerts = Application.DisplayAlerts
     oldScreen = Application.ScreenUpdating
     oldEvents = Application.EnableEvents
+    oldCalc = Application.Calculation
     Application.DisplayAlerts = False
     Application.ScreenUpdating = False
     Application.EnableEvents = False
+    Application.Calculation = xlCalculationManual
 
     Set batchStats = CreateObject("Scripting.Dictionary")
     Set batchOrder = New Collection
@@ -138,13 +141,17 @@ Private Sub RunBatch(ByVal brokers As Collection, ByVal regPath As String, ByVal
     For Each path In brokers
         ProcessOne CStr(path), regWb, repoWb, cem, rates, couponWs
     Next path
+    ShowStatus "Запись сводки"
     WriteStartTable
 
 Done:
+    On Error Resume Next
     CloseBook couponWb
     CloseBook ratesWb
     CloseBook repoWb
     CloseBook regWb
+    StartSheet.Cells(7, 1).Value = ""
+    Application.Calculation = oldCalc
     Application.DisplayAlerts = oldAlerts
     Application.ScreenUpdating = oldScreen
     Application.EnableEvents = oldEvents
@@ -158,6 +165,7 @@ Fail:
     CloseBook ratesWb
     CloseBook repoWb
     CloseBook regWb
+    Application.Calculation = oldCalc
     Application.DisplayAlerts = oldAlerts
     Application.ScreenUpdating = oldScreen
     Application.EnableEvents = oldEvents
@@ -169,7 +177,8 @@ Private Sub ProcessOne(ByVal brokerPath As String, ByVal regWb As Workbook, ByVa
     Dim brokerWs As Worksheet
     Dim regWs As Worksheet
     Dim repoWs As Worksheet
-    Dim changed As Boolean
+    Dim regChanged As Boolean
+    Dim repoChanged As Boolean
 
     On Error GoTo Bad
     runKey = ""
@@ -182,29 +191,30 @@ Private Sub ProcessOne(ByVal brokerPath As String, ByVal regWb As Workbook, ByVa
         GoTo Leave
     End If
     BeginClient ClientLabel(brokerWs)
+    ShowStatus "Запись: " & runKey
     LogInfo "клиент", runKey & " — " & brokerPath
     stepName = "поиск листа регистра"
     Set regWs = FindRegisterSheet(regWb, brokerWs)
     If regWs Is Nothing Then GoTo Leave
     stepName = "перенос сделок"
-    changed = TransferDeals(brokerWs, regWs, cem, rates)
+    ShowStatus "Сделки: " & runKey
+    regChanged = TransferDeals(brokerWs, regWs, cem, rates)
     stepName = "перенос РЕПО"
+    ShowStatus "РЕПО: " & runKey
     Set repoWs = FindRepoSheet(repoWb, brokerWs)
     If Not repoWs Is Nothing Then
-        If TransferRepo(brokerWs, repoWs, cem, rates) Then
-            changed = True
-            repoWb.Save
-        End If
+        If TransferRepo(brokerWs, repoWs, cem, rates) Then repoChanged = True
     End If
     If Not couponWs Is Nothing Then
         stepName = "заполнение купонов"
-        If ApplyCoupons(couponWs, regWs, rates, ReadBrokerFio(brokerWs), HeaderCellText(brokerWs, 6, 1)) Then changed = True
+        ShowStatus "Купоны: " & runKey
+        If ApplyCoupons(couponWs, regWs, rates, ReadBrokerFio(brokerWs), HeaderCellText(brokerWs, 6, 1)) Then regChanged = True
     End If
 Leave:
     On Error Resume Next
     FlushClient regWs
-    If Not regWb Is Nothing Then regWb.Save
-    If Not repoWb Is Nothing Then repoWb.Save
+    If regChanged And Not regWb Is Nothing Then regWb.Save
+    If repoChanged And Not repoWb Is Nothing Then repoWb.Save
     CloseBook brokerWb
     Exit Sub
 Bad:
@@ -212,8 +222,8 @@ Bad:
     LogStop "сбой макроса на шаге «" & stepName & "»: " & Err.Description & " — " & brokerPath
     On Error Resume Next
     FlushClient regWs
-    If Not regWb Is Nothing Then regWb.Save
-    If Not repoWb Is Nothing Then repoWb.Save
+    If regChanged And Not regWb Is Nothing Then regWb.Save
+    If repoChanged And Not repoWb Is Nothing Then repoWb.Save
     CloseBook brokerWb
 End Sub
 
@@ -288,16 +298,32 @@ Private Sub SumClientSales(ByVal ws As Worksheet)
     expCol = ColOf(cols, "expense201")
     If col = 0 Then Exit Sub
     If CLng(cols("firstData")) < 1 Then Exit Sub
-    Application.Calculate
     lastRow = ws.Cells(ws.Rows.Count, col).End(xlUp).Row
     For r = CLng(cols("firstData")) To lastRow
         dealNo = IdText(ws.Cells(r, col).Value)
         If Len(dealNo) = 0 Then GoTo NextSaleRow
         If Not saleDeals.Exists(dealNo) Then GoTo NextSaleRow
-        If incCol > 0 Then runIncome = runIncome + NumVal(ws.Cells(r, incCol).Value)
-        If expCol > 0 Then runExpense = runExpense + NumVal(ws.Cells(r, expCol).Value)
+        If incCol > 0 Then
+            ws.Cells(r, incCol).Calculate
+            runIncome = runIncome + NumVal(ws.Cells(r, incCol).Value)
+        End If
+        If expCol > 0 Then
+            ws.Cells(r, expCol).Calculate
+            runExpense = runExpense + NumVal(ws.Cells(r, expCol).Value)
+        End If
 NextSaleRow:
     Next r
+End Sub
+
+Private Sub ShowStatus(ByVal text As String)
+    Dim ws As Worksheet
+    On Error Resume Next
+    Set ws = StartSheet()
+    If ws Is Nothing Then Exit Sub
+    Application.ScreenUpdating = True
+    ws.Cells(7, 1).Value = text
+    DoEvents
+    Application.ScreenUpdating = False
 End Sub
 
 Private Sub NoteBuy()
