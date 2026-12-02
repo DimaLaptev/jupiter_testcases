@@ -1,6 +1,7 @@
 ﻿Option Explicit
 
-' Макрос 1. Перенос раздела 4 в обычный налоговый регистр.
+' Макрос 1. Несколько отчётов брокера за запуск, сводка на листе «Запуск».
+' Перенос раздела 4 в обычный налоговый регистр.
 ' Лист регистра: ФИО или пятизначный код совпали с отчётом.
 ' Новая бумага: строка из отчёта (ISIN, наименование, номинал раздела 2).
 ' Режим торгов покупки — BoardName из SEM03 (TradeNo + ClientCode + TradeDate).
@@ -13,21 +14,42 @@
 Private Const LOG_SHEET As String = "Лог"
 Private Const START_SHEET As String = "Запуск"
 Private stepName As String
+Private batchStats As Object
+Private batchOrder As Collection
+Private runKey As String
+Private runRows As Long
+Private runBuys As Long
+Private runSales As Long
+Private runIncome As Double
+Private runExpense As Double
+Private saleDeals As Object
+Private runFlushed As Boolean
 
 Public Sub Запуск()
-    Dim brokerPath As String
+    Dim brokers As Collection
+    Dim path As String
     Dim regPath As String
     Dim repoPath As String
     Dim ratesPath As String
     Dim cemFolder As String
     Dim couponPath As String
+    Dim answer As VbMsgBoxResult
 
     PrepareLog
-    brokerPath = PickFile("Отчет брокера")
-    If Len(brokerPath) = 0 Then
-        LogCancel "отчет брокера"
-        Exit Sub
-    End If
+    Set brokers = New Collection
+    Do
+        path = PickFile("Отчет брокера")
+        If Len(path) = 0 Then
+            If brokers.Count = 0 Then
+                LogCancel "отчет брокера"
+                Exit Sub
+            End If
+            Exit Do
+        End If
+        brokers.Add path
+        answer = MsgBox("Да — запустить запись." & vbCrLf & "Нет — выбрать еще один отчет.", vbYesNo + vbQuestion, "Отчеты брокера")
+        If answer = vbYes Then Exit Do
+    Loop
     regPath = PickFile("Обычный налоговый регистр")
     If Len(regPath) = 0 Then
         LogCancel "обычный регистр"
@@ -45,21 +67,26 @@ Public Sub Запуск()
     End If
     cemFolder = PickFolder("Папка xml CEM03 и CEM21")
     couponPath = PickFile("Файл купонов")
-    ЗапускПоПутям brokerPath, regPath, repoPath, ratesPath, cemFolder, couponPath, False
+    RunBatch brokers, regPath, repoPath, ratesPath, cemFolder, couponPath, False
 End Sub
 
 Public Sub ЗапускПоПутям(ByVal brokerPath As String, ByVal regPath As String, ByVal repoPath As String, ByVal ratesPath As String, ByVal cemFolder As String, ByVal couponPath As String, ByVal silent As Boolean)
-    Dim brokerWb As Workbook
+    Dim brokers As Collection
+    Set brokers = New Collection
+    brokers.Add brokerPath
+    PrepareLog
+    RunBatch brokers, regPath, repoPath, ratesPath, cemFolder, couponPath, silent
+End Sub
+
+Private Sub RunBatch(ByVal brokers As Collection, ByVal regPath As String, ByVal repoPath As String, ByVal ratesPath As String, ByVal cemFolder As String, ByVal couponPath As String, ByVal silent As Boolean)
     Dim regWb As Workbook
     Dim repoWb As Workbook
     Dim ratesWb As Workbook
     Dim couponWb As Workbook
-    Dim brokerWs As Worksheet
-    Dim regWs As Worksheet
-    Dim repoWs As Worksheet
+    Dim couponWs As Worksheet
     Dim cem As Object
     Dim rates As Object
-    Dim changed As Boolean
+    Dim path As Variant
     Dim oldAlerts As Boolean
     Dim oldScreen As Boolean
     Dim oldEvents As Boolean
@@ -73,10 +100,12 @@ Public Sub ЗапускПоПутям(ByVal brokerPath As String, ByVal regPath 
     Application.ScreenUpdating = False
     Application.EnableEvents = False
 
-    stepName = "очистка лога"
-    PrepareLog
+    Set batchStats = CreateObject("Scripting.Dictionary")
+    Set batchOrder = New Collection
     stepName = "запись путей"
-    LogInfo "путь", "отчет брокера: " & brokerPath
+    For Each path In brokers
+        LogInfo "путь", "отчет брокера: " & CStr(path)
+    Next path
     LogInfo "путь", "обычный регистр: " & regPath
     LogInfo "путь", "регистр РЕПО: " & repoPath
     LogInfo "путь", "файл курсов: " & ratesPath
@@ -92,18 +121,13 @@ Public Sub ЗапускПоПутям(ByVal brokerPath As String, ByVal regPath 
     End If
 
     stepName = "открытие файлов"
-    Set brokerWb = Workbooks.Open(brokerPath, 0, True)
     Set regWb = Workbooks.Open(regPath, 0, False)
     Set repoWb = Workbooks.Open(repoPath, 0, False)
     Set ratesWb = Workbooks.Open(ratesPath, 0, True)
-
-    Set brokerWs = FindBrokerSheet(brokerWb)
-    If brokerWs Is Nothing Then
-        LogStop "в отчете брокера нет раздела 4"
-        GoTo Done
+    If Len(couponPath) > 0 Then
+        Set couponWb = Workbooks.Open(couponPath, 0, True)
+        Set couponWs = couponWb.Worksheets(1)
     End If
-    Set regWs = FindRegisterSheet(regWb, brokerWs)
-    If regWs Is Nothing Then GoTo Done
 
     LogInfo "курсы", DescribeRates(ratesWb)
     stepName = "чтение курсов"
@@ -111,34 +135,20 @@ Public Sub ЗапускПоПутям(ByVal brokerPath As String, ByVal regPath 
     stepName = "чтение CEM"
     Set cem = LoadCemFolder(cemFolder)
 
-    stepName = "перенос сделок"
-    changed = TransferDeals(brokerWs, regWs, cem, rates)
-    If changed Then regWb.Save
-    stepName = "перенос РЕПО"
-    Set repoWs = FindRepoSheet(repoWb, brokerWs)
-    If Not repoWs Is Nothing Then
-        If TransferRepo(brokerWs, repoWs, cem, rates) Then repoWb.Save
-    End If
-    If Len(couponPath) > 0 Then
-        stepName = "открытие файла купонов"
-        Set couponWb = Workbooks.Open(couponPath, 0, True)
-        stepName = "заполнение купонов"
-        If ApplyCoupons(couponWb.Worksheets(1), regWs, rates, ReadBrokerFio(brokerWs), HeaderCellText(brokerWs, 6, 1)) Then
-            changed = True
-            regWb.Save
-        End If
-    End If
+    For Each path In brokers
+        ProcessOne CStr(path), regWb, repoWb, cem, rates, couponWs
+    Next path
+    WriteStartTable
 
 Done:
     CloseBook couponWb
     CloseBook ratesWb
     CloseBook repoWb
     CloseBook regWb
-    CloseBook brokerWb
     Application.DisplayAlerts = oldAlerts
     Application.ScreenUpdating = oldScreen
     Application.EnableEvents = oldEvents
-    If Not silent Then MsgBox "Готово. Результат на листе «Лог».", vbInformation, "Макрос 1"
+    If Not silent Then MsgBox "Готово. Сводка на листе «Запуск», подробности на листе «Лог».", vbInformation, "Макрос 1"
     Exit Sub
 Fail:
     errText = Err.Description
@@ -148,11 +158,63 @@ Fail:
     CloseBook ratesWb
     CloseBook repoWb
     CloseBook regWb
-    CloseBook brokerWb
     Application.DisplayAlerts = oldAlerts
     Application.ScreenUpdating = oldScreen
     Application.EnableEvents = oldEvents
     If Not silent Then MsgBox errText, vbExclamation, "Макрос 1"
+End Sub
+
+Private Sub ProcessOne(ByVal brokerPath As String, ByVal regWb As Workbook, ByVal repoWb As Workbook, ByVal cem As Object, ByVal rates As Object, ByVal couponWs As Worksheet)
+    Dim brokerWb As Workbook
+    Dim brokerWs As Worksheet
+    Dim regWs As Worksheet
+    Dim repoWs As Worksheet
+    Dim changed As Boolean
+
+    On Error GoTo Bad
+    runKey = ""
+    stepName = "открытие отчета"
+    Set brokerWb = Workbooks.Open(brokerPath, 0, True)
+    Set brokerWs = FindBrokerSheet(brokerWb)
+    If brokerWs Is Nothing Then
+        BeginClient FileStem(brokerPath)
+        LogStop "в отчете брокера нет раздела 4: " & brokerPath
+        GoTo Leave
+    End If
+    BeginClient ClientLabel(brokerWs)
+    LogInfo "клиент", runKey & " — " & brokerPath
+    stepName = "поиск листа регистра"
+    Set regWs = FindRegisterSheet(regWb, brokerWs)
+    If regWs Is Nothing Then GoTo Leave
+    stepName = "перенос сделок"
+    changed = TransferDeals(brokerWs, regWs, cem, rates)
+    stepName = "перенос РЕПО"
+    Set repoWs = FindRepoSheet(repoWb, brokerWs)
+    If Not repoWs Is Nothing Then
+        If TransferRepo(brokerWs, repoWs, cem, rates) Then
+            changed = True
+            repoWb.Save
+        End If
+    End If
+    If Not couponWs Is Nothing Then
+        stepName = "заполнение купонов"
+        If ApplyCoupons(couponWs, regWs, rates, ReadBrokerFio(brokerWs), HeaderCellText(brokerWs, 6, 1)) Then changed = True
+    End If
+Leave:
+    On Error Resume Next
+    FlushClient regWs
+    If Not regWb Is Nothing Then regWb.Save
+    If Not repoWb Is Nothing Then repoWb.Save
+    CloseBook brokerWb
+    Exit Sub
+Bad:
+    If Len(runKey) = 0 Then BeginClient FileStem(brokerPath)
+    LogStop "сбой макроса на шаге «" & stepName & "»: " & Err.Description & " — " & brokerPath
+    On Error Resume Next
+    FlushClient regWs
+    If Not regWb Is Nothing Then regWb.Save
+    If Not repoWb Is Nothing Then repoWb.Save
+    CloseBook brokerWb
 End Sub
 
 Private Sub CloseBook(ByVal wb As Workbook)
@@ -161,6 +223,173 @@ Private Sub CloseBook(ByVal wb As Workbook)
     If wb Is ThisWorkbook Then Exit Sub
     wb.Close SaveChanges:=False
 End Sub
+
+Private Sub BeginClient(ByVal label As String)
+    Dim key As String
+    Dim d As Object
+    key = LCase$(Trim$(label))
+    If Len(key) = 0 Then key = "без фио"
+    runKey = key
+    runRows = 0
+    runBuys = 0
+    runSales = 0
+    runIncome = 0
+    runExpense = 0
+    runFlushed = False
+    Set saleDeals = CreateObject("Scripting.Dictionary")
+    If batchStats Is Nothing Then Set batchStats = CreateObject("Scripting.Dictionary")
+    If batchOrder Is Nothing Then Set batchOrder = New Collection
+    If batchStats.Exists(key) Then Exit Sub
+    Set d = CreateObject("Scripting.Dictionary")
+    d("name") = Trim$(label)
+    If Len(CStr(d("name"))) = 0 Then d("name") = "без ФИО"
+    d("rows") = 0
+    d("buys") = 0
+    d("sales") = 0
+    d("income") = 0
+    d("expense") = 0
+    batchStats.Add key, d
+    batchOrder.Add key
+End Sub
+
+Private Sub FlushClient(ByVal regWs As Worksheet)
+    Dim d As Object
+    If runFlushed Then Exit Sub
+    If Len(runKey) = 0 Then Exit Sub
+    runFlushed = True
+    On Error Resume Next
+    If Not regWs Is Nothing Then SumClientSales regWs
+    Err.Clear
+    On Error GoTo 0
+    If batchStats Is Nothing Then Exit Sub
+    If Not batchStats.Exists(runKey) Then Exit Sub
+    Set d = batchStats(runKey)
+    d("rows") = CLng(d("rows")) + runRows
+    d("buys") = CLng(d("buys")) + runBuys
+    d("sales") = CLng(d("sales")) + runSales
+    d("income") = CDbl(d("income")) + runIncome
+    d("expense") = CDbl(d("expense")) + runExpense
+End Sub
+
+Private Sub SumClientSales(ByVal ws As Worksheet)
+    Dim cols As Object
+    Dim col As Long
+    Dim incCol As Long
+    Dim expCol As Long
+    Dim r As Long
+    Dim lastRow As Long
+    Dim dealNo As String
+    If saleDeals Is Nothing Then Exit Sub
+    If saleDeals.Count = 0 Then Exit Sub
+    Set cols = MapRegister(ws)
+    If cols Is Nothing Then Exit Sub
+    col = ColOf(cols, "saleNo")
+    incCol = ColOf(cols, "income1530")
+    expCol = ColOf(cols, "expense201")
+    If col = 0 Then Exit Sub
+    If CLng(cols("firstData")) < 1 Then Exit Sub
+    Application.Calculate
+    lastRow = ws.Cells(ws.Rows.Count, col).End(xlUp).Row
+    For r = CLng(cols("firstData")) To lastRow
+        dealNo = IdText(ws.Cells(r, col).Value)
+        If Len(dealNo) = 0 Then GoTo NextSaleRow
+        If Not saleDeals.Exists(dealNo) Then GoTo NextSaleRow
+        If incCol > 0 Then runIncome = runIncome + NumVal(ws.Cells(r, incCol).Value)
+        If expCol > 0 Then runExpense = runExpense + NumVal(ws.Cells(r, expCol).Value)
+NextSaleRow:
+    Next r
+End Sub
+
+Private Sub NoteBuy()
+    If batchStats Is Nothing Then Exit Sub
+    runRows = runRows + 1
+    runBuys = runBuys + 1
+End Sub
+
+Private Sub NoteSale(ByVal dealNo As String)
+    If batchStats Is Nothing Then Exit Sub
+    runRows = runRows + 1
+    If saleDeals Is Nothing Then Set saleDeals = CreateObject("Scripting.Dictionary")
+    If saleDeals.Exists(dealNo) Then Exit Sub
+    saleDeals.Add dealNo, 1
+    runSales = runSales + 1
+End Sub
+
+Private Sub NoteRepo()
+    If batchStats Is Nothing Then Exit Sub
+    runRows = runRows + 1
+End Sub
+
+Private Function ClientLabel(ByVal brokerWs As Worksheet) As String
+    Dim fio As String
+    Dim parts() As String
+    fio = Trim$(ReadBrokerFio(brokerWs))
+    If Len(fio) = 0 Then
+        ClientLabel = ReadBrokerCode(brokerWs)
+        If Len(ClientLabel) = 0 Then ClientLabel = "без ФИО"
+        Exit Function
+    End If
+    parts = Split(fio, " ")
+    ClientLabel = parts(0)
+End Function
+
+Private Function FileStem(ByVal path As String) As String
+    Dim p As Long
+    Dim name As String
+    p = InStrRev(path, "\")
+    If p > 0 Then name = Mid$(path, p + 1) Else name = path
+    p = InStrRev(name, ".")
+    If p > 1 Then name = Left$(name, p - 1)
+    FileStem = name
+End Function
+
+Private Sub WriteStartTable()
+    Dim ws As Worksheet
+    Dim key As Variant
+    Dim d As Object
+    Dim r As Long
+    Dim income As Double
+    Dim expense As Double
+    Set ws = StartSheet()
+    ws.Range("A8:G400").ClearContents
+    ws.Cells(8, 2).Value = "Кол-во строк записано"
+    ws.Cells(8, 3).Value = "Кол-во покупки (шт)"
+    ws.Cells(8, 4).Value = "Кол-во продажи (шт)"
+    ws.Cells(8, 5).Value = "сумма дохода"
+    ws.Cells(8, 6).Value = "сумма расходов"
+    ws.Cells(8, 7).Value = "Итого ФР"
+    ws.Range("B8:G8").Font.Bold = True
+    r = 9
+    If Not batchOrder Is Nothing Then
+        For Each key In batchOrder
+            Set d = batchStats(CStr(key))
+            income = CDbl(d("income"))
+            expense = CDbl(d("expense"))
+            ws.Cells(r, 1).Value = CStr(d("name"))
+            ws.Cells(r, 2).Value = CLng(d("rows"))
+            ws.Cells(r, 3).Value = CLng(d("buys"))
+            ws.Cells(r, 4).Value = CLng(d("sales"))
+            ws.Cells(r, 5).Value = income
+            ws.Cells(r, 6).Value = expense
+            ws.Cells(r, 7).Formula = "=E" & CStr(r) & "-F" & CStr(r)
+            r = r + 1
+        Next key
+    End If
+    ws.Range("B9:D" & CStr(r)).NumberFormat = "0"
+    ws.Range("E9:G" & CStr(r)).NumberFormat = "#,##0.00"
+    r = r + 1
+    ws.Cells(r, 1).Value = "* Столбцы сумма доходов и расходов заполняются только по сделкам продажи, которые были обработаны в текущей загрузке"
+    ws.Cells(r + 1, 1).Value = "** Столбцы кол-во покупки и продажи в шт заполняется без учета сделок РЕПО (т.е. только покупки и продажи)"
+End Sub
+
+Private Function StartSheet() As Worksheet
+    On Error Resume Next
+    Set StartSheet = ThisWorkbook.Worksheets(START_SHEET)
+    On Error GoTo 0
+    If Not StartSheet Is Nothing Then Exit Function
+    Set StartSheet = ThisWorkbook.Worksheets.Add(Before:=ThisWorkbook.Worksheets(1))
+    StartSheet.Name = START_SHEET
+End Function
 
 Private Function TransferDeals(ByVal brokerWs As Worksheet, ByVal regWs As Worksheet, ByVal cem As Object, ByVal rates As Object) As Boolean
     Dim sec2 As Object
@@ -274,6 +503,7 @@ Private Function WritePurchase(ByVal ws As Worksheet, ByVal cols As Object, ByVa
     End If
     LogDeal deal, ws.Name & "!" & ws.Cells(newRow, 1).Address(False, False), PurchaseNote(deal, isNew), errFlag, errText, question
     RedistributePaperComm ws, cols, isin
+    NoteBuy
     WritePurchase = True
 End Function
 
@@ -429,6 +659,7 @@ Private Function WriteSale(ByVal ws As Worksheet, ByVal cols As Object, ByVal de
         If Abs(take - oldQty) <= 0.0000001 Then
             FillSale ws, cols, lot, deal, take, oldCost, partAmt, partNkd, partComm
             StyleDataRow ws, cols, lot, lot
+            NoteSale CStr(deal("dealNo"))
         Else
             soldCost = CDbl(Application.WorksheetFunction.Round(oldCost * take / oldQty, 2))
             tailCost = CDbl(Application.WorksheetFunction.Round(oldCost - soldCost, 2))
@@ -447,6 +678,7 @@ Private Function WriteSale(ByVal ws As Worksheet, ByVal cols As Object, ByVal de
             WriteFinFormulas ws, cols, tailRow, deal, False
             StyleDataRow ws, cols, lot, lot
             StyleDataRow ws, cols, tailRow, lot
+            NoteSale CStr(deal("dealNo"))
         End If
         assignedAmt = assignedAmt + partAmt
         assignedNkd = assignedNkd + partNkd
@@ -3818,6 +4050,7 @@ Private Function WriteRepoGroup(ByVal ws As Worksheet, ByVal cols As Object, ByV
     WriteRepoMoney ws, cols, rowNum, p1, p2, rates
     WriteRepoSign ws, cols, rowNum
     LogDeal deal, "регистр РЕПО", "строка " & CStr(rowNum), "", "", ""
+    NoteRepo
     WriteRepoGroup = True
 End Function
 
