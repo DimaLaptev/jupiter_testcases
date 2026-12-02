@@ -56,6 +56,7 @@ Public Sub ЗапускПоПутям(ByVal brokerPath As String, ByVal regPath 
     Dim couponWb As Workbook
     Dim brokerWs As Worksheet
     Dim regWs As Worksheet
+    Dim repoWs As Worksheet
     Dim cem As Object
     Dim rates As Object
     Dim changed As Boolean
@@ -114,12 +115,15 @@ Public Sub ЗапускПоПутям(ByVal brokerPath As String, ByVal regPath 
     changed = TransferDeals(brokerWs, regWs, cem, rates)
     If changed Then regWb.Save
     stepName = "перенос РЕПО"
-    If TransferRepo(brokerWs, repoWb.Worksheets(1), cem, rates) Then repoWb.Save
+    Set repoWs = FindRepoSheet(repoWb, brokerWs)
+    If Not repoWs Is Nothing Then
+        If TransferRepo(brokerWs, repoWs, cem, rates) Then repoWb.Save
+    End If
     If Len(couponPath) > 0 Then
         stepName = "открытие файла купонов"
         Set couponWb = Workbooks.Open(couponPath, 0, True)
         stepName = "заполнение купонов"
-        If ApplyCoupons(couponWb.Worksheets(1), regWs, rates, ReadBrokerFio(brokerWs)) Then
+        If ApplyCoupons(couponWb.Worksheets(1), regWs, rates, ReadBrokerFio(brokerWs), HeaderCellText(brokerWs, 6, 1)) Then
             changed = True
             regWb.Save
         End If
@@ -308,9 +312,9 @@ Private Sub FillPurchase(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowN
         If CDbl(deal("nominal")) > 0 Then PutNum ws, cols, rowNum, "nomBuy", CDbl(deal("nominal"))
     End If
     PutCell ws, cols, rowNum, "dealBuy", CStr(deal("dealNo"))
-    PutDate ws, cols, rowNum, "dateBuy", deal("concl")
-    PutDate ws, cols, rowNum, "dateRight", deal("secDate")
-    PutDate ws, cols, rowNum, "datePay", deal("payDate")
+    PutWhen ws, cols, rowNum, "dateBuy", deal("ticks")
+    PutWhen ws, cols, rowNum, "dateRight", deal("secWhen")
+    PutWhen ws, cols, rowNum, "datePay", deal("payWhen")
     PutNum ws, cols, rowNum, "qtyInit", CDbl(deal("qty"))
     PutNum ws, cols, rowNum, "qtyFact", CDbl(deal("qty"))
     PutNum ws, cols, rowNum, "priceBuy", price
@@ -463,7 +467,7 @@ Private Sub FillSale(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum A
     PutNum ws, cols, rowNum, "nonmarket", 0
     PutCell ws, cols, rowNum, "saleNo", CStr(deal("dealNo"))
     PutCell ws, cols, rowNum, "saleType", "S"
-    PutDate ws, cols, rowNum, "saleDate", deal("concl")
+    PutWhen ws, cols, rowNum, "saleDate", deal("ticks")
     PutDate ws, cols, rowNum, "saleRight", deal("secDate")
     PutDate ws, cols, rowNum, "saleCash", deal("payDate")
     PutNum ws, cols, rowNum, "saleQty", qty
@@ -1913,23 +1917,56 @@ Private Function LoadRates(ByVal wb As Workbook) As Object
     Dim parts() As String
     Dim d As Variant
     Dim n As Long
+    Dim sample As String
     Set dict = CreateObject("Scripting.Dictionary")
     Set LoadRates = dict
     If wb Is Nothing Then Exit Function
-    Set ws = wb.Worksheets(1)
-    lastRow = ws.Cells(ws.Rows.Count, 1).End(xlUp).Row
-    For r = 1 To lastRow
-        text = Trim$(CStr(ws.Cells(r, 1).Value))
-        If Len(text) = 0 Then GoTo NextRateRow
-        parts = Split(text, " ")
-        If UBound(parts) < 2 Then GoTo NextRateRow
-        d = DateFromSlash(parts(0))
-        If Not IsDate(d) Then GoTo NextRateRow
-        dict(DateKey(d) & "|" & UCase$(Trim$(parts(1)))) = RateNum(parts(2))
-        n = n + 1
+    For Each ws In wb.Worksheets
+        lastRow = ws.Cells(ws.Rows.Count, 1).End(xlUp).Row
+        For r = 1 To lastRow
+            text = RateCellText(ws.Cells(r, 1))
+            If Len(text) = 0 Then GoTo NextRateRow
+            If Len(sample) = 0 Then sample = Left$(text, 80)
+            parts = Split(NormalizeSpaces(text), " ")
+            If UBound(parts) < 2 Then GoTo NextRateRow
+            d = DateFromSlash(parts(0))
+            If Not IsDate(d) Then GoTo NextRateRow
+            If RateNum(parts(2)) <= 0 Then GoTo NextRateRow
+            dict(DateKey(d) & "|" & UCase$(Trim$(parts(1)))) = RateNum(parts(2))
+            n = n + 1
 NextRateRow:
-    Next r
-    LogInfo "курсы", "разобрано курсов " & CStr(n) & ". Рублёвый номинал: курс на дату заключения. Нерублёвый номинал и нерублёвые расчёты: курс на дату расчёта денег."
+        Next r
+    Next ws
+    If n = 0 And Len(sample) > 0 Then
+        LogInfo "курсы", "разобрано курсов 0. Первая ячейка столбца A: " & sample
+    Else
+        LogInfo "курсы", "разобрано курсов " & CStr(n) & ". Рублёвый номинал: курс на дату заключения. Нерублёвый номинал и нерублёвые расчёты: курс на дату расчёта денег."
+    End If
+End Function
+
+Private Function RateCellText(ByVal cell As Range) As String
+    Dim formulaText As String
+    Dim valueText As String
+    On Error Resume Next
+    formulaText = Trim$(CStr(cell.Formula))
+    valueText = Trim$(CStr(cell.Value))
+    On Error GoTo 0
+    If Left$(formulaText, 1) = "=" Then formulaText = ""
+    If Len(formulaText) >= Len(valueText) Then
+        RateCellText = formulaText
+    Else
+        RateCellText = valueText
+    End If
+    RateCellText = NormalizeSpaces(RateCellText)
+End Function
+
+Private Function NormalizeSpaces(ByVal text As String) As String
+    text = Replace$(text, ChrW(160), " ")
+    text = Replace$(text, Chr$(160), " ")
+    Do While InStr(text, "  ") > 0
+        text = Replace$(text, "  ", " ")
+    Loop
+    NormalizeSpaces = Trim$(text)
 End Function
 
 Private Function LookupRate(ByVal rates As Object, ByVal cur As String, ByVal concl As Variant) As Double
@@ -2855,6 +2892,18 @@ Private Sub PutDate(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As
     PutCell ws, cols, rowNum, key, DateValue(CDate(value))
 End Sub
 
+Private Sub PutWhen(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As Long, ByVal key As String, ByVal value As Variant)
+    Dim col As Long
+    If IsEmpty(value) Then Exit Sub
+    If Not IsDate(value) Then Exit Sub
+    If CDbl(CDate(value)) <= 0 Then Exit Sub
+    If Not cols.Exists(key) Then Exit Sub
+    col = CLng(cols(key))
+    If col = 0 Then Exit Sub
+    ws.Cells(rowNum, col).Value = CDate(value)
+    ws.Cells(rowNum, col).NumberFormat = "DD.MM.YYYY HH:MM:SS"
+End Sub
+
 Private Function FindBrokerSheet(ByVal wb As Workbook) As Worksheet
     Dim ws As Worksheet
     For Each ws In wb.Worksheets
@@ -2863,6 +2912,37 @@ Private Function FindBrokerSheet(ByVal wb As Workbook) As Worksheet
             Exit Function
         End If
     Next ws
+End Function
+
+Private Function FindRepoSheet(ByVal wb As Workbook, ByVal brokerWs As Worksheet) As Worksheet
+    Dim ws As Worksheet
+    Dim fio As String
+    Dim shortName As String
+    Dim note As String
+    fio = Norm(ReadBrokerFio(brokerWs))
+    shortName = Norm(ShortFio(ReadBrokerFio(brokerWs)))
+    For Each ws In wb.Worksheets
+        If Len(fio) > 0 And StrComp(Norm(ws.Name), fio, vbTextCompare) = 0 Then
+            LogInfo "репо", "лист «" & ws.Name & "» по имени вкладки"
+            Set FindRepoSheet = ws
+            Exit Function
+        End If
+        If Len(shortName) > 0 And StrComp(Norm(ws.Name), shortName, vbTextCompare) = 0 Then
+            LogInfo "репо", "лист «" & ws.Name & "» по имени вкладки"
+            Set FindRepoSheet = ws
+            Exit Function
+        End If
+    Next ws
+    For Each ws In wb.Worksheets
+        If FindHeaderRow(ws, "код ц/б") = 0 Then GoTo NextRepoSheet
+        If SheetMatchesClient(brokerWs, ws, note) Then
+            LogInfo "репо", "лист «" & ws.Name & "». " & note
+            Set FindRepoSheet = ws
+            Exit Function
+        End If
+NextRepoSheet:
+    Next ws
+    LogInfo "репо", "нет листа клиента «" & ReadBrokerFio(brokerWs) & "». Строки РЕПО не записаны"
 End Function
 
 Private Function FindRegisterSheet(ByVal wb As Workbook, ByVal brokerWs As Worksheet) As Worksheet
@@ -3156,9 +3236,9 @@ Private Function ReadBrokerFio(ByVal ws As Worksheet) As String
     Dim nameFromCell As String
     For r = 1 To 18
         For c = 1 To 8
-            text = CStr(ws.Cells(r, c).Value)
-            If InStr(1, text, "ФИО", vbTextCompare) = 0 Then GoTo NextFio
-            nameFromCell = NameAfterCodeLabel(text)
+            text = HeaderCellText(ws, r, c)
+            If InStr(1, FlatHeader(text), "фио", vbTextCompare) = 0 Then GoTo NextFio
+            nameFromCell = FioFromHeader(text)
             If Len(nameFromCell) > 0 Then
                 ReadBrokerFio = nameFromCell
                 Exit Function
@@ -3168,6 +3248,65 @@ Private Function ReadBrokerFio(ByVal ws As Worksheet) As String
 NextFio:
         Next c
     Next r
+End Function
+
+Private Function HeaderCellText(ByVal ws As Worksheet, ByVal rowNum As Long, ByVal col As Long) As String
+    Dim cell As Range
+    Dim fromValue As String
+    Dim fromFormula As String
+    On Error GoTo None
+    Set cell = ws.Cells(rowNum, col)
+    If cell.MergeCells Then
+        If cell.Row <> cell.MergeArea.Row Or cell.Column <> cell.MergeArea.Column Then Exit Function
+        Set cell = cell.MergeArea.Cells(1, 1)
+    End If
+    If Not IsError(cell.Value) Then fromValue = CStr(cell.Value)
+    If Left$(CStr(cell.Formula), 1) <> "=" Then fromFormula = CStr(cell.Formula)
+    If Len(fromFormula) > Len(fromValue) Then
+        HeaderCellText = fromFormula
+    Else
+        HeaderCellText = fromValue
+    End If
+    Exit Function
+None:
+    HeaderCellText = ""
+End Function
+
+Private Function FlatHeader(ByVal text As String) As String
+    text = Replace$(text, ChrW(160), " ")
+    text = Replace$(text, Chr$(160), " ")
+    text = Replace$(text, vbCr, " ")
+    text = Replace$(text, vbLf, " ")
+    text = Replace$(text, vbTab, " ")
+    text = Replace$(text, ChrW(8239), " ")
+    text = Replace$(text, ChrW(8201), " ")
+    Do While InStr(text, "  ") > 0
+        text = Replace$(text, "  ", " ")
+    Loop
+    FlatHeader = Trim$(text)
+End Function
+
+Private Function FioFromHeader(ByVal text As String) As String
+    Dim flat As String
+    Dim p As Long
+    Dim rest As String
+    Dim slash As Long
+    flat = FlatHeader(text)
+    p = InStr(1, flat, ":", vbTextCompare)
+    If p > 0 Then
+        rest = Trim$(Mid$(flat, p + 1))
+    Else
+        p = InStr(1, flat, "фио", vbTextCompare)
+        If p = 0 Then Exit Function
+        rest = Trim$(Mid$(flat, p + 3))
+    End If
+    slash = InStr(rest, "/")
+    If slash = 0 Then slash = InStr(rest, ChrW(&H2215))
+    If slash = 0 Then slash = InStr(rest, ChrW(&HFF0F))
+    If slash > 1 Then rest = Trim$(Left$(rest, slash - 1))
+    If Len(rest) = 0 Then Exit Function
+    If IsNumeric(Replace$(rest, " ", "")) Then Exit Function
+    FioFromHeader = rest
 End Function
 
 Private Function NameAfterCodeLabel(ByVal text As String) As String
@@ -3369,7 +3508,11 @@ Private Function TimeFromText(ByVal text As String) As Double
     Dim bits() As String
     bits = Split(text, ":")
     If UBound(bits) < 1 Then Exit Function
-    TimeFromText = TimeSerial(CLng(bits(0)), CLng(bits(1)), 0)
+    If UBound(bits) >= 2 Then
+        TimeFromText = TimeSerial(CLng(bits(0)), CLng(bits(1)), CLng(bits(2)))
+    Else
+        TimeFromText = TimeSerial(CLng(bits(0)), CLng(bits(1)), 0)
+    End If
 End Function
 
 Private Function NumVal(ByVal raw As Variant) As Double
@@ -3521,6 +3664,103 @@ Private Function TransferRepo(ByVal brokerWs As Worksheet, ByVal ws As Worksheet
         Set pack = groups(key)
         If WriteRepoGroup(ws, cols, pack, cem, rates, clientCode, brokerWs) Then TransferRepo = True
     Next key
+    If RemoveRepoGaps(ws, cols) Then TransferRepo = True
+    If StretchRepoTotals(ws, cols) Then TransferRepo = True
+End Function
+
+Private Function RepoGapRow(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As Long) As Boolean
+    Dim dealCol As Long
+    Dim codeCol As Long
+    Dim issueCol As Long
+    Dim investorCol As Long
+    If rowNum < 1 Then Exit Function
+    If SheetTotalAt(ws, rowNum) Then Exit Function
+    dealCol = ColOf(cols, "dealNo")
+    codeCol = ColOf(cols, "code")
+    issueCol = ColOf(cols, "issue")
+    If dealCol = 0 Or codeCol = 0 Or issueCol = 0 Then
+        RepoGapRow = RowIsEmpty(ws, rowNum)
+        Exit Function
+    End If
+    If Len(IdText(ws.Cells(rowNum, dealCol).Value)) > 0 Then Exit Function
+    If Len(Trim$(OwnCellText(ws.Cells(rowNum, codeCol)))) > 0 Then Exit Function
+    If Len(Trim$(OwnCellText(ws.Cells(rowNum, issueCol)))) > 0 Then Exit Function
+    investorCol = ColOf(cols, "investor")
+    If investorCol > 0 Then
+        If Len(Trim$(OwnCellText(ws.Cells(rowNum, investorCol)))) > 0 Then Exit Function
+    End If
+    RepoGapRow = True
+End Function
+
+Private Function RemoveRepoGaps(ByVal ws As Worksheet, ByVal cols As Object) As Boolean
+    Dim col As Long
+    Dim r As Long
+    Dim firstData As Long
+    Dim lastData As Long
+    Dim totalRow As Long
+    Dim c As Long
+    Dim text As String
+    col = ColOf(cols, "dealNo")
+    If col = 0 Then Exit Function
+    lastData = ws.Cells(ws.Rows.Count, col).End(xlUp).Row
+    firstData = 0
+    For r = CLng(cols("header")) + 1 To lastData
+        If Len(IdText(ws.Cells(r, col).Value)) > 0 Then
+            firstData = r
+            Exit For
+        End If
+    Next r
+    If firstData = 0 Then Exit Function
+    For r = lastData + 1 To lastData + 8
+        For c = 1 To 15
+            text = LCase$(Trim$(OwnCellText(ws.Cells(r, c))))
+            text = Replace$(Replace$(text, ":", ""), ".", "")
+            If text = "всего" Or text = "итого" Then
+                totalRow = r
+                Exit For
+            End If
+        Next c
+        If totalRow > 0 Then Exit For
+    Next r
+    If totalRow = 0 Then totalRow = lastData + 1
+    For r = totalRow - 1 To firstData Step -1
+        If RepoGapRow(ws, cols, r) Then
+            ws.Rows(r).Delete Shift:=xlUp
+            RemoveRepoGaps = True
+        End If
+    Next r
+    If RemoveRepoGaps Then LogInfo "репо", "убраны пустые строки между сделками"
+End Function
+
+Private Function StretchRepoTotals(ByVal ws As Worksheet, ByVal cols As Object) As Boolean
+    Dim col As Long
+    Dim lastData As Long
+    Dim totalRow As Long
+    Dim r As Long
+    Dim c As Long
+    Dim text As String
+    col = ColOf(cols, "dealNo")
+    If col = 0 Then col = ColOf(cols, "qty1")
+    If col = 0 Then Exit Function
+    lastData = ws.Cells(ws.Rows.Count, col).End(xlUp).Row
+    If lastData < CLng(cols("header")) + 1 Then Exit Function
+    For r = lastData + 1 To lastData + 8
+        For c = 1 To 15
+            text = LCase$(Trim$(OwnCellText(ws.Cells(r, c))))
+            text = Replace$(text, ":", "")
+            text = Replace$(text, ".", "")
+            If text = "всего" Or text = "итого" Then
+                totalRow = r
+                Exit For
+            End If
+        Next c
+        If totalRow > 0 Then Exit For
+    Next r
+    If totalRow = 0 Then Exit Function
+    If lastData >= totalRow Then lastData = totalRow - 1
+    StretchTailFormulas ws, totalRow, lastData
+    LogInfo "репо", "строка «Всего» " & CStr(totalRow) & ", диапазоны до " & CStr(lastData)
+    StretchRepoTotals = True
 End Function
 
 Private Sub AddRepoDeal(ByVal groups As Object, ByVal deal As Object, ByVal sec2 As Object)
@@ -3708,7 +3948,7 @@ Private Sub WriteRepoSign(ByVal ws As Worksheet, ByVal cols As Object, ByVal row
         RepoFormula ws, rowNum, ColOf(cols, "income"), "=ЕСЛИ(" & an & "=0;" & x & ";"""")"
     End If
     If ColOf(cols, "base") > 0 And ColOf(cols, "exch") > 0 And ColOf(cols, "broker") > 0 Then
-        RepoFormula ws, rowNum, ColOf(cols, "base"), "=ЕСЛИ(" & am & "=0;" & an & "-" & ColLetter(ColOf(cols, "exch")) & CStr(rowNum) & "-" & ColLetter(ColOf(cols, "broker")) & CStr(rowNum) & ";" & am & "-" & ColLetter(ColOf(cols, "exch")) & CStr(rowNum) & "-" & ColLetter(ColOf(cols, "broker")) & CStr(rowNum) & ")"
+        RepoFormula ws, rowNum, ColOf(cols, "base"), "=" & an & "-" & ColLetter(ColOf(cols, "exch")) & CStr(rowNum) & "-" & ColLetter(ColOf(cols, "broker")) & CStr(rowNum)
     End If
 RepoLimits:
     If ColOf(cols, "rateRepo") > 0 And ColOf(cols, "expense") > 0 And ColOf(cols, "pay2") > 0 And ColOf(cols, "pay1") > 0 And ColOf(cols, "rub1") > 0 And ColOf(cols, "nkd1r") > 0 Then
@@ -3817,12 +4057,21 @@ Private Function InsertRepoRow(ByVal ws As Worksheet, ByVal cols As Object) As L
         If Len(IdText(ws.Cells(r, col).Value)) > 0 Then tmpl = r
     Next r
     If total = 0 Then total = lastRow + 1
-    InsertDataRow ws, total
-    InsertRepoRow = total
+    If lastRow >= CLng(cols("header")) And lastRow + 1 < total And RepoGapRow(ws, cols, lastRow + 1) Then
+        InsertRepoRow = lastRow + 1
+    Else
+        If lastRow + 1 > total And total > 0 Then
+            InsertDataRow ws, total
+            InsertRepoRow = total
+        Else
+            InsertDataRow ws, lastRow + 1
+            InsertRepoRow = lastRow + 1
+        End If
+    End If
     If tmpl > 0 Then
-        ws.Rows(tmpl).Copy Destination:=ws.Rows(total)
-        If ColOf(cols, "dep") > 0 Then ws.Cells(total, ColOf(cols, "dep")).ClearContents
-        If ColOf(cols, "paidInt") > 0 Then ws.Cells(total, ColOf(cols, "paidInt")).ClearContents
+        ws.Rows(tmpl).Copy Destination:=ws.Rows(InsertRepoRow)
+        If ColOf(cols, "dep") > 0 Then ws.Cells(InsertRepoRow, ColOf(cols, "dep")).ClearContents
+        If ColOf(cols, "paidInt") > 0 Then ws.Cells(InsertRepoRow, ColOf(cols, "paidInt")).ClearContents
     End If
 End Function
 
@@ -3919,7 +4168,7 @@ Private Sub RepoWhen(ByVal ws As Worksheet, ByVal rowNum As Long, ByVal col As L
     End If
 End Sub
 
-Private Function ApplyCoupons(ByVal coupWs As Worksheet, ByVal regWs As Worksheet, ByVal rates As Object, ByVal brokerFio As String) As Boolean
+Private Function ApplyCoupons(ByVal coupWs As Worksheet, ByVal regWs As Worksheet, ByVal rates As Object, ByVal brokerFio As String, ByVal headerSample As String) As Boolean
     Dim cols As Object
     Dim map As Object
     Dim grouped As Object
@@ -3942,7 +4191,7 @@ Private Function ApplyCoupons(ByVal coupWs As Worksheet, ByVal regWs As Workshee
     Dim j As Long
     clientShort = ShortFio(brokerFio)
     If Len(clientShort) = 0 Then
-        LogInfo "купон", "в отчёте нет ФИО, файл купонов не разобран"
+        LogInfo "купон", "в отчёте нет ФИО, файл купонов не разобран. A6: «" & Left$(FlatHeader(headerSample), 120) & "»"
         Exit Function
     End If
     Set cols = MapRegister(regWs)
