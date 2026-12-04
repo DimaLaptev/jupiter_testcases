@@ -1023,8 +1023,12 @@ Private Function IsTotalRow(ByVal ws As Worksheet, ByVal rowNum As Long) As Bool
 End Function
 
 Private Function IsYellow(ByVal cell As Range) As Boolean
+    Dim color As Long
     On Error Resume Next
-    IsYellow = (cell.Interior.Color = RGB(255, 255, 153))
+    color = cell.Interior.Color
+    If Err.Number <> 0 Then Exit Function
+    On Error GoTo 0
+    IsYellow = (color = RGB(255, 255, 153) Or color = RGB(255, 255, 0))
 End Function
 
 Private Function FindCol(ByVal ws As Worksheet, ByVal headerRow As Long, ByVal mustHave As String, ByVal mustNot As String) As Long
