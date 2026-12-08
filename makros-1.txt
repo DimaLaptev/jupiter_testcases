@@ -2106,7 +2106,7 @@ Private Function ApplyFx(ByVal deal As Object, ByVal rates As Object) As Boolean
         End If
         deal("fx") = rate
         deal("fxMode") = "nomcheck"
-        deal("nomAmt") = nomAmt
+        deal("nomAmt") = CDbl(Application.WorksheetFunction.Round(nomAmt, 2))
         ApplyFx = True
         Exit Function
     End If
@@ -2130,7 +2130,7 @@ End Function
 Private Function NomAmount(ByVal deal As Object) As Double
     If Not IsPercent(deal) Then Exit Function
     If CDbl(deal("nominal")) <= 0 Or CDbl(deal("qty")) <= 0 Then Exit Function
-    NomAmount = CDbl(Application.WorksheetFunction.Round(CDbl(deal("qty")) * CDbl(deal("nominal")) * CDbl(deal("price")) / 100, 2))
+    NomAmount = CDbl(deal("qty")) * CDbl(deal("nominal")) * CDbl(deal("price")) / 100
 End Function
 
 Private Function DealFx(ByVal deal As Object) As Double
