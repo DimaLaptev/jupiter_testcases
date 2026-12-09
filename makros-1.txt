@@ -3422,16 +3422,26 @@ End Function
 
 Private Function IsNumberRow(ByVal ws As Worksheet, ByVal rowNum As Long) As Boolean
     Dim c As Long
-    Dim n As Long
+    Dim n As Double
     Dim hits As Long
+    Dim v As Variant
     For c = 1 To 20
-        If IsNumeric(ws.Cells(rowNum, c).Value) Then
-            n = CLng(NumVal(ws.Cells(rowNum, c).Value))
-            If n = c Or n = c - 1 Then
-                If n > 0 And n < 150 Then hits = hits + 1
-            End If
+        On Error Resume Next
+        v = ws.Cells(rowNum, c).Value
+        If Err.Number <> 0 Then
+            Err.Clear
+            GoTo NextNum
         End If
+        On Error GoTo 0
+        If IsError(v) Then GoTo NextNum
+        If Not IsNumeric(v) Then GoTo NextNum
+        n = CDbl(v)
+        If n > 0 And n < 150 Then
+            If n = c Or n = c - 1 Then hits = hits + 1
+        End If
+NextNum:
     Next c
+    On Error GoTo 0
     IsNumberRow = (hits >= 8)
 End Function
 
