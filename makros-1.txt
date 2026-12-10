@@ -1504,11 +1504,8 @@ End Function
 
 Private Function FindSheetTotal(ByVal ws As Worksheet, ByVal cols As Object, ByVal lastSec As Long) As Long
     Dim r As Long
-    Dim tail As Long
     Dim limit As Long
-    tail = FindTailStart(ws, lastSec)
-    limit = lastSec + 8
-    If tail > lastSec + 1 And tail - 1 < limit Then limit = tail - 1
+    limit = lastSec + 15
     If limit > ws.Rows.Count Then limit = ws.Rows.Count
     For r = lastSec + 1 To limit
         If SheetTotalAt(ws, r) Then
@@ -3437,7 +3434,7 @@ Private Function IsNumberRow(ByVal ws As Worksheet, ByVal rowNum As Long) As Boo
         If Not IsNumeric(v) Then GoTo NextNum
         n = CDbl(v)
         If n > 0 And n < 150 Then
-            If n = c Or n = c - 1 Then hits = hits + 1
+            If n = c Or n = c - 1 Or n = c + 1 Then hits = hits + 1
         End If
 NextNum:
     Next c
@@ -3504,43 +3501,57 @@ Private Sub MoveFinFormulaBelow(ByVal ws As Worksheet, ByVal cols As Object, ByV
     Dim f As String
     Dim startRow As Long
     Dim saved(1 To 120) As String
-    Dim nSaved As Long
+    Dim plain(1 To 120) As Variant
+    Dim hasPlain(1 To 120) As Boolean
     src = 0
-    For r = totalRow - 3 To totalRow + 3
-        If r < 1 Or r = totalRow Then GoTo NextMove
-        For c = 1 To 120
-            f = FormulaOf(ws, r, c)
-            If InStr(1, f, "24000000", vbTextCompare) > 0 Then
-                src = r
-                Exit For
-            End If
-        Next c
-        If src > 0 Then Exit For
-NextMove:
+    If ThresholdRow(ws, totalRow + 1) Then Exit Sub
+    For r = totalRow - 1 To totalRow - 6 Step -1
+        If r < 1 Then Exit For
+        If ThresholdRow(ws, r) Then
+            src = r
+            Exit For
+        End If
     Next r
     If src = 0 Then Exit Sub
     For c = 1 To 120
         saved(c) = FormulaOf(ws, src, c)
-        If Len(saved(c)) > 0 Then nSaved = nSaved + 1
-    Next c
-    If src < totalRow Then
-        For c = 1 To 120
-            If Left$(saved(c), 1) = "=" Then ws.Cells(src, c).ClearContents
-        Next c
-        If RowIsEmpty(ws, src) Then
-            UnmergeHorizontal ws, src
-            ws.Rows(src).Delete Shift:=xlUp
-            totalRow = totalRow - 1
+        If Left$(saved(c), 1) <> "=" Then
+            If Len(Trim$(OwnCellText(ws.Cells(src, c)))) > 0 Then
+                plain(c) = ws.Cells(src, c).Value
+                hasPlain(c) = True
+            End If
         End If
-    End If
+    Next c
+    InsertDataRow ws, totalRow + 1
     startRow = SumStartOf(cols)
     For c = 1 To 120
-        If Left$(saved(c), 1) <> "=" Then GoTo NextSaved
-        f = RetargetTotalFormula(saved(c), src, totalRow + 1, lastData, startRow)
-        WriteTotalFormula ws, totalRow + 1, c, f
-NextSaved:
+        If Left$(saved(c), 1) = "=" Then
+            f = RetargetTotalFormula(saved(c), src, totalRow + 1, lastData, startRow)
+            WriteTotalFormula ws, totalRow + 1, c, f
+        ElseIf hasPlain(c) Then
+            ws.Cells(totalRow + 1, c).Value = plain(c)
+            ws.Cells(totalRow + 1, c).NumberFormat = ws.Cells(src, c).NumberFormat
+        End If
     Next c
+    ws.Rows(src).ClearContents
+    If src < totalRow Then
+        UnmergeHorizontal ws, src
+        ws.Rows(src).Delete Shift:=xlUp
+    End If
 End Sub
+
+Private Function ThresholdRow(ByVal ws As Worksheet, ByVal rowNum As Long) As Boolean
+    Dim c As Long
+    Dim f As String
+    If rowNum < 1 Then Exit Function
+    For c = 1 To 120
+        f = FormulaOf(ws, rowNum, c)
+        If InStr(1, f, "24000000", vbTextCompare) > 0 Then
+            ThresholdRow = True
+            Exit Function
+        End If
+    Next c
+End Function
 
 Private Function FioSame(ByVal a As String, ByVal b As String) As Boolean
     If Len(a) = 0 Or Len(b) = 0 Then Exit Function
@@ -4225,6 +4236,8 @@ Private Function TransferRepo(ByVal brokerWs As Worksheet, ByVal ws As Worksheet
     Next item
     If WriteRepoGroupsSorted(ws, cols, groups, cem, rates, clientCode, brokerWs) Then TransferRepo = True
     If RemoveRepoGaps(ws, cols) Then TransferRepo = True
+    SortRepoBlock ws, cols
+    TransferRepo = True
     If StretchRepoTotals(ws, cols) Then TransferRepo = True
 End Function
 
@@ -4296,6 +4309,7 @@ Private Function StretchRepoTotals(ByVal ws As Worksheet, ByVal cols As Object) 
     Dim col As Long
     Dim lastData As Long
     Dim totalRow As Long
+    Dim firstData As Long
     Dim r As Long
     Dim c As Long
     Dim text As String
@@ -4318,9 +4332,24 @@ Private Function StretchRepoTotals(ByVal ws As Worksheet, ByVal cols As Object) 
     Next r
     If totalRow = 0 Then Exit Function
     If lastData >= totalRow Then lastData = totalRow - 1
-    StretchTailFormulas ws, totalRow, lastData, 0
-    LogInfo "репо", "строка «Всего» " & CStr(totalRow) & ", диапазоны до " & CStr(lastData)
+    firstData = RepoFirstData(ws, cols)
+    If firstData > lastData Then firstData = lastData
+    StretchTailFormulas ws, totalRow, lastData, firstData
+    LogInfo "репо", "строка «Всего» " & CStr(totalRow) & ", диапазоны с " & CStr(firstData) & " до " & CStr(lastData)
     StretchRepoTotals = True
+End Function
+
+Private Function RepoFirstData(ByVal ws As Worksheet, ByVal cols As Object) As Long
+    Dim r As Long
+    Dim headerRow As Long
+    headerRow = CLng(cols("header"))
+    For r = headerRow To headerRow + 12
+        If IsNumberRow(ws, r) Then
+            RepoFirstData = r + 1
+            Exit Function
+        End If
+    Next r
+    RepoFirstData = headerRow + 1
 End Function
 
 Private Sub AddRepoDeal(ByVal groups As Object, ByVal deal As Object, ByVal sec2 As Object)
@@ -4376,17 +4405,54 @@ Private Function RepoPackIssue(ByVal pack As Collection) As String
     RepoPackIssue = Trim$(CStr(deal("name")))
 End Function
 
-Private Sub RepoDatesFromConclusion(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As Long)
-    Dim when As Variant
+Private Function RepoKeep(ByVal current As Object, ByVal candidate As Object, ByRef extra As Long) As Object
+    If current Is Nothing Then
+        Set RepoKeep = candidate
+        Exit Function
+    End If
+    If CStr(candidate("section")) = "4" And CStr(current("section")) <> "4" Then
+        Set RepoKeep = candidate
+    ElseIf CStr(candidate("section")) <> "4" And CStr(current("section")) = "4" Then
+        Set RepoKeep = current
+    Else
+        extra = extra + 1
+        Set RepoKeep = current
+    End If
+End Function
+
+Private Sub SortRepoBlock(ByVal ws As Worksheet, ByVal cols As Object)
+    Dim firstData As Long
+    Dim lastData As Long
+    Dim totalRow As Long
+    Dim r As Long
     Dim col As Long
-    col = ColOf(cols, "concl")
-    If col = 0 Then Exit Sub
-    when = ws.Cells(rowNum, col).Value
-    If Not IsDate(when) Then Exit Sub
-    RepoWhen ws, rowNum, ColOf(cols, "in1"), when, True
-    RepoWhen ws, rowNum, ColOf(cols, "in2"), when, True
-    RepoWhen ws, rowNum, ColOf(cols, "pay1"), when, False
-    RepoWhen ws, rowNum, ColOf(cols, "pay2"), when, False
+    Dim issueCol As Long
+    firstData = RepoFirstData(ws, cols)
+    col = ColOf(cols, "dealNo")
+    issueCol = ColOf(cols, "issue")
+    If col = 0 Or issueCol = 0 Or firstData < 1 Then Exit Sub
+    lastData = ws.Cells(ws.Rows.Count, col).End(xlUp).Row
+    For r = lastData + 1 To lastData + 8
+        If SheetTotalAt(ws, r) Then
+            totalRow = r
+            Exit For
+        End If
+    Next r
+    If totalRow > 0 And lastData >= totalRow Then lastData = totalRow - 1
+    If lastData < firstData Then Exit Sub
+    For r = firstData To lastData
+        UnmergeHorizontal ws, r
+    Next r
+    On Error Resume Next
+    ws.Range(ws.Cells(firstData, 1), ws.Cells(lastData, 120)).Sort Key1:=ws.Cells(firstData, issueCol), Order1:=xlAscending, Key2:=ws.Cells(firstData, col), Order2:=xlAscending, Header:=xlNo
+    If Err.Number <> 0 Then
+        LogInfo "репо", "не удалось отсортировать строки: " & Err.Description
+        Err.Clear
+    End If
+    On Error GoTo 0
+    For r = firstData To lastData
+        If Len(IdText(ws.Cells(r, col).Value)) > 0 Then StyleRepoRow ws, cols, r
+    Next r
 End Sub
 
 Private Sub StyleRepoRow(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As Long)
@@ -4442,31 +4508,34 @@ Private Function WriteRepoGroup(ByVal ws As Worksheet, ByVal cols As Object, ByV
     Dim n2 As Long
     Dim rowNum As Long
     Dim fresh As Boolean
-    If pack.Count > 2 Then
-        Set deal = pack(1)
-        LogDeal deal, "", "", "error", "по номеру РЕПО больше двух строк", "сделка не записана"
-        Exit Function
-    End If
     For i = 1 To pack.Count
         Set deal = pack(i)
         partNo = RepoPart(deal)
         If partNo = 2 Then
-            n2 = n2 + 1
-            Set p2 = deal
+            Set p2 = RepoKeep(p2, deal, n2)
         Else
-            n1 = n1 + 1
-            Set p1 = deal
+            Set p1 = RepoKeep(p1, deal, n1)
         End If
     Next i
-    If n1 > 1 Or n2 > 1 Then
+    If n1 > 0 Or n2 > 0 Then
         Set deal = pack(1)
         LogDeal deal, "", "", "error", "по номеру РЕПО две строки одной части", "сделка не записана"
         Exit Function
     End If
-    If Not p1 Is Nothing Then Set deal = p1 Else Set deal = p2
-    rowNum = FindRepoRow(ws, cols, CStr(deal("dealNo")))
-    fresh = (rowNum = 0)
-    If fresh Then rowNum = InsertRepoRow(ws, cols, RepoPackIssue(pack))
+    If p1 Is Nothing Then
+        If p2 Is Nothing Then Exit Function
+        Set deal = p2
+        rowNum = FindRepoRow(ws, cols, CStr(deal("dealNo")))
+        If rowNum = 0 Then
+            LogDeal deal, "", "", "error", "нет данных первой части РЕПО", "строка не записана"
+            Exit Function
+        End If
+    Else
+        Set deal = p1
+        rowNum = FindRepoRow(ws, cols, CStr(deal("dealNo")))
+        fresh = (rowNum = 0)
+        If fresh Then rowNum = InsertRepoRow(ws, cols, RepoPackIssue(pack))
+    End If
     If rowNum = 0 Then
         LogDeal deal, "", "", "error", "не удалось вставить строку РЕПО", ""
         Exit Function
@@ -4476,8 +4545,6 @@ Private Function WriteRepoGroup(ByVal ws As Worksheet, ByVal cols As Object, ByV
     If Not p2 Is Nothing Then WriteRepoLeg ws, cols, rowNum, p2, 2, rates
     WriteRepoMoney ws, cols, rowNum, p1, p2, rates
     WriteRepoSign ws, cols, rowNum
-    RepoDatesFromConclusion ws, cols, rowNum
-    If fresh Then StyleRepoRow ws, cols, rowNum
     LogDeal deal, "регистр РЕПО", "строка " & CStr(rowNum), "", "", ""
     NoteRepo
     WriteRepoGroup = True
@@ -4531,6 +4598,8 @@ Private Sub WriteRepoLeg(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowN
     Dim nominal As Double
     prefix = CStr(partNo)
     RepoPut ws, rowNum, ColOf(cols, "dir" & prefix), RepoDir(CStr(deal("direction")))
+    RepoWhen ws, rowNum, ColOf(cols, "in" & prefix), RepoWhenOf(deal, "secWhen", "secDate"), True
+    RepoWhen ws, rowNum, ColOf(cols, "pay" & prefix), RepoWhenOf(deal, "payDate", "payDate"), False
     RepoNum ws, rowNum, ColOf(cols, "qty" & prefix), CDbl(deal("qty"))
     nominal = CDbl(deal("nominal"))
     If nominal <= 0 Then nominal = NumVal(ws.Cells(rowNum, ColOf(cols, "nom" & prefix)).Value)
@@ -4608,7 +4677,7 @@ Private Sub WriteRepoSign(ByVal ws As Worksheet, ByVal cols As Object, ByVal row
         RepoFormula ws, rowNum, ColOf(cols, "income"), "=ЕСЛИ(" & an & "=0;" & x & ";"""")"
     End If
     If ColOf(cols, "base") > 0 And ColOf(cols, "exch") > 0 And ColOf(cols, "broker") > 0 Then
-        RepoFormula ws, rowNum, ColOf(cols, "base"), "=" & an & "-" & ColLetter(ColOf(cols, "exch")) & CStr(rowNum) & "-" & ColLetter(ColOf(cols, "broker")) & CStr(rowNum)
+        RepoFormula ws, rowNum, ColOf(cols, "base"), "=ЕСЛИ(Ч(" & am & ")=0;" & an & "-" & ColLetter(ColOf(cols, "exch")) & CStr(rowNum) & "-" & ColLetter(ColOf(cols, "broker")) & CStr(rowNum) & ";" & am & "-" & ColLetter(ColOf(cols, "exch")) & CStr(rowNum) & "-" & ColLetter(ColOf(cols, "broker")) & CStr(rowNum) & ")"
     End If
 RepoLimits:
     If ColOf(cols, "rateRepo") > 0 And ColOf(cols, "expense") > 0 And ColOf(cols, "pay2") > 0 And ColOf(cols, "pay1") > 0 And ColOf(cols, "rub1") > 0 And ColOf(cols, "nkd1r") > 0 Then
