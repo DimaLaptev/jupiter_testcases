@@ -39,6 +39,16 @@ MAIL_CREDENTIALS = [
 
 
 def connect_and_read_email():
+    # Проверка сертификата Exchange отключена только на время скачивания.
+    previous_adapter = BaseProtocol.HTTP_ADAPTER_CLS
+    BaseProtocol.HTTP_ADAPTER_CLS = NoVerifyHTTPAdapter
+    try:
+        return _connect_and_read_email()
+    finally:
+        BaseProtocol.HTTP_ADAPTER_CLS = previous_adapter
+
+
+def _connect_and_read_email():
     for credential in MAIL_CREDENTIALS:
         print(f"подключение ящик {credential[0]}")
         credentials = Credentials(username=credential[1], password=credential[2])
