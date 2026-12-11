@@ -9,7 +9,7 @@ import re
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Set
 
-from config_ews import GPB_VALIDATION_RECIPIENT
+from config_ews import gpb_notice_recipients
 from file_handler_config_loader import load_validate_gpb_config
 
 _validate_gpb = load_validate_gpb_config()
@@ -188,7 +188,7 @@ def main() -> None:
     ref = datetime.now() - timedelta(days=1)
     base_gpb = get_gpb_month_path(ref)
     date_str = get_yesterday_date_str(ref)
-    recipient = (GPB_VALIDATION_RECIPIENT or "").strip()
+    recipients = gpb_notice_recipients()
 
     print("=" * 60)
     print("Ежедневная проверка файлов ГПБ")
@@ -212,10 +212,14 @@ def main() -> None:
     else:
         html_body = build_email_body(missing_by_folder)
 
-    if recipient:
-        send_email(subject, html_body, recipient)
+    if recipients:
+        for recipient in recipients:
+            send_email(subject, html_body, recipient)
     else:
-        print("\n[!] GPB_VALIDATION_RECIPIENT не задан в .env — письмо не отправлено")
+        print(
+            "\n[!] GPB_VALIDATION_RECIPIENT и GPB_VALIDATION_RECIPIENT_2 "
+            "не заданы в .env — письмо не отправлено"
+        )
         print("Тело письма:")
         print(html_body)
 
