@@ -1182,6 +1182,7 @@ Private Sub ExpandTotals(ByVal ws As Worksheet, ByVal cols As Object)
     Dim donorRow As Long
     Dim nForm As Long
     Dim removed As Long
+    Dim dropped As Long
     Dim lastSec As Long
     Dim totalRow As Long
     Dim lastData As Long
@@ -1197,6 +1198,14 @@ Private Sub ExpandTotals(ByVal ws As Worksheet, ByVal cols As Object)
     removed = RemoveMidTotals(ws, cols, firstData, lastSec)
     lastSec = LastSecurityRow(ws, cols)
     totalRow = FindSheetTotal(ws, cols, lastSec)
+    If totalRow > 0 Then
+        dropped = DropRowsAboveTotal(ws, cols, totalRow)
+        If dropped > 0 Then
+            lastSec = LastSecurityRow(ws, cols)
+            totalRow = FindSheetTotal(ws, cols, lastSec)
+            LogInfo "итог", "убраны строки над «Всего»: " & CStr(dropped)
+        End If
+    End If
     If totalRow = 0 Then
         donorRow = 0
         nForm = 0
@@ -1224,6 +1233,7 @@ Private Sub ExpandTotals(ByVal ws As Worksheet, ByVal cols As Object)
     If totalRow > 0 Then WriteCanonFinTotals ws, cols, totalRow, lastData, SumStartOf(cols)
     note = note & ", диапазоны до " & CStr(lastData)
     If removed > 0 Then note = note & ". Убраны прежние строки «Всего» в середине: " & CStr(removed)
+    If dropped > 0 Then note = note & ". Убраны строки над «Всего»: " & CStr(dropped)
     LogInfo "итог", note
 End Sub
 
@@ -1403,6 +1413,83 @@ NextDonor:
     Next c
 End Function
 
+Private Function DropRowsAboveTotal(ByVal ws As Worksheet, ByVal cols As Object, ByVal totalRow As Long) As Long
+    Dim r As Long
+    Dim guard As Long
+    If totalRow < 3 Then Exit Function
+    r = totalRow - 1
+    Do While r > 1 And guard < 30
+        guard = guard + 1
+        If IsNumberRow(ws, r) Then Exit Do
+        If SheetTotalAt(ws, r) Then Exit Do
+        If RowHasFooterWord(ws, r) Then Exit Do
+        If RowIsPaper(ws, cols, r) Then Exit Do
+        UnmergeHorizontal ws, r
+        ws.Rows(r).Delete Shift:=xlUp
+        DropRowsAboveTotal = DropRowsAboveTotal + 1
+        r = r - 1
+    Loop
+End Function
+
+Private Function RowIsPaper(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As Long) As Boolean
+    Dim col As Long
+    Dim text As String
+    col = ColOf(cols, "code")
+    If col > 0 Then
+        text = Trim$(OwnCellText(ws.Cells(rowNum, col)))
+        If PaperCode(text) Then
+            RowIsPaper = True
+            Exit Function
+        End If
+    End If
+    If RowDealId(ws, ColOf(cols, "dealBuy"), rowNum) Then RowIsPaper = True
+    If RowDealId(ws, ColOf(cols, "saleNo"), rowNum) Then RowIsPaper = True
+End Function
+
+Private Function PaperCode(ByVal text As String) As Boolean
+    text = Trim$(text)
+    If Len(text) = 0 Then Exit Function
+    If InStr(1, text, "всего", vbTextCompare) > 0 Or InStr(1, text, "итого", vbTextCompare) > 0 Then Exit Function
+    If SmallCode(text) Then Exit Function
+    PaperCode = True
+End Function
+
+Private Function SmallCode(ByVal text As String) As Boolean
+    Dim n As Double
+    If Not IsNumeric(text) Then Exit Function
+    On Error Resume Next
+    n = CDbl(text)
+    If Err.Number <> 0 Then
+        Err.Clear
+        Exit Function
+    End If
+    On Error GoTo 0
+    SmallCode = (n <= 20)
+End Function
+
+Private Function RowDealId(ByVal ws As Worksheet, ByVal col As Long, ByVal rowNum As Long) As Boolean
+    Dim v As Variant
+    Dim text As String
+    Dim digits As String
+    Dim i As Long
+    Dim ch As String
+    If col < 1 Or rowNum < 1 Then Exit Function
+    On Error Resume Next
+    v = ws.Cells(rowNum, col).Value
+    If Err.Number <> 0 Then
+        Err.Clear
+        Exit Function
+    End If
+    On Error GoTo 0
+    If IsError(v) Then Exit Function
+    text = IdText(v)
+    For i = 1 To Len(text)
+        ch = Mid$(text, i, 1)
+        If ch >= "0" And ch <= "9" Then digits = digits & ch
+    Next i
+    RowDealId = (Len(digits) >= 6)
+End Function
+
 Private Function RemoveMidTotals(ByVal ws As Worksheet, ByVal cols As Object, ByVal firstData As Long, ByVal lastSec As Long) As Long
     Dim marked() As Long
     Dim n As Long
@@ -1580,6 +1667,7 @@ Private Function LastSecurityRow(ByVal ws As Worksheet, ByVal cols As Object) As
         text = LCase$(Trim$(OwnCellText(ws.Cells(r, codeCol))))
         If Len(text) = 0 Then GoTo NextSec
         If InStr(text, "всего") > 0 Or InStr(text, "итого") > 0 Then GoTo NextSec
+        If SmallCode(text) Then GoTo NextSec
         LastSecurityRow = r
         Exit Function
 NextSec:
