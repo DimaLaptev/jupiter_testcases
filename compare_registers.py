@@ -1069,6 +1069,10 @@ def _total_plus(report, where, sheet, grid, values, cols, col_of_key, total, num
         report.add("замечание", where, sheet, "", title + ": столбец не найден по шапке")
         return
     expected = ["=СУММ(" + sp + ")+" + add]
+    if key == "expense201":
+        below = _row_token(cols, col_of_key, "coupExp", total + 3)
+        if below:
+            expected = ["=СУММ(" + sp + ")+" + add + "+" + below]
     formula = grid.formula(total, col)
     sig, ranges = signature(formula, total, col_of_key, total)
     record(shapes, title, sig)
@@ -1084,6 +1088,13 @@ def _total_plus(report, where, sheet, grid, values, cols, col_of_key, total, num
         return
     if not nearly(got, body + extra):
         report.add("замечание", where, sheet, addr(col, total), title + ": кэш не сходится с СУММ плюс соседняя ячейка")
+
+
+def _row_token(cols, col_of_key, key, row):
+    name = token(cols, col_of_key, key).strip("{}")
+    if not name or row <= 0:
+        return ""
+    return "{%s@%d}" % (name, row)
 
 
 def _token_col(token_text, col_of_key):
@@ -1105,7 +1116,10 @@ def _total_fin(report, where, sheet, grid, values, cols, col_of_key, total, oran
         report.add("замечание", where, sheet, "", "финансовый результат на «Всего»: столбец не найден по шапке")
         return
     fin_name = token(cols, col_of_key, "finrez")
+    below = _row_token(cols, col_of_key, "coupExp", total + 3)
     expected = "=ЕСЛИ((СУММ(" + sp + ")+" + add + ")>24000000;24000000;СУММ(" + sp + ")+" + add + ")"
+    if below:
+        expected += "-" + below
     formula = grid.formula(total, col)
     sig, ranges = signature(formula, total, col_of_key, total)
     record(shapes, "финрезультат на «Всего»", sig)
@@ -1550,8 +1564,10 @@ def _put_ordinary_total(ws, total, orange, start, end, bad_sum):
     fin, nkd = get_column_letter(23), get_column_letter(29)
     rate, tax = get_column_letter(24), get_column_letter(25)
     ws.cell(total, 21, "=SUM(%s%d:%s%d)+%s%d" % (inc, start, inc, end, rub, total))
-    ws.cell(total, 22, "=SUM(%s%d:%s%d)+%s%d" % (exp, start, exp, end, exp_add, total))
-    ws.cell(total, 23, "=IF((SUM(%s%d:%s%d)+%s%d)>24000000,24000000,SUM(%s%d:%s%d)+%s%d)" % (fin, start, fin, end, nkd, total, fin, start, fin, end, nkd, total))
+    bp = get_column_letter(30)
+    extra = total + 3
+    ws.cell(total, 22, "=SUM(%s%d:%s%d)+%s%d+%s%d" % (exp, start, exp, end, exp_add, total, bp, extra))
+    ws.cell(total, 23, "=IF((SUM(%s%d:%s%d)+%s%d)>24000000,24000000,SUM(%s%d:%s%d)+%s%d)-%s%d" % (fin, start, fin, end, nkd, total, fin, start, fin, end, nkd, total, bp, extra))
     ws.cell(orange, 23, "=IF(%s%d<24000000,0,SUM(%s%d:%s%d)-%s%d+%s%d)" % (fin, total, fin, start, fin, end, fin, total, nkd, total))
     ws.cell(total, 24, 13)
     ws.cell(orange, 24, 13)

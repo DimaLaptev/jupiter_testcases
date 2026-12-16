@@ -1260,6 +1260,7 @@ Private Sub WriteCanonFinTotals(ByVal ws As Worksheet, ByVal cols As Object, ByV
     Dim finL As String
     Dim totalL As String
     Dim orangeL As String
+    Dim extraBp As Long
     If startRow < 2 Or lastData < startRow Then Exit Sub
     finCol = ColOf(cols, "finrez")
     incCol = ColOf(cols, "income1530")
@@ -1268,18 +1269,24 @@ Private Sub WriteCanonFinTotals(ByVal ws As Worksheet, ByVal cols As Object, ByV
     rateCol = ColOf(cols, "taxRate")
     otherCol = ColOf(cols, "coupOther")
     depCol = ColOf(cols, "coupDep")
-    If RowHasFooterWord(ws, totalRow + 1) Then InsertDataRow ws, totalRow + 1
+    extraBp = totalRow + 3
+    If RowHasFooterWord(ws, totalRow + 1) Then
+        InsertDataRow ws, totalRow + 1
+        extraBp = extraBp + 1
+    End If
     orange = totalRow + 1
+    WritePlainTotalSums ws, cols, totalRow, startRow, lastData
+    WriteQtyFactTotal ws, cols, totalRow, startRow, lastData
     If otherCol > 0 Then WriteSumFormula ws, totalRow, otherCol, startRow, lastData
     If depCol > 0 Then WriteSumFormula ws, totalRow, depCol, startRow, lastData
     If incCol > 1 Then WriteTotalFormula ws, totalRow, incCol, SumPlus(incCol, AddendCol(cols, "coupRub", incCol, 5), totalRow, startRow, lastData)
-    If expCol > 1 Then WriteTotalFormula ws, totalRow, expCol, SumPlus(expCol, AddendCol(cols, "coupExp", expCol, 4), totalRow, startRow, lastData)
+    If expCol > 1 Then WriteTotalFormula ws, totalRow, expCol, ExpenseTotalFormula(cols, expCol, totalRow, startRow, lastData, extraBp)
     If finCol > 1 Then
         span = ColLetter(finCol) & CStr(startRow) & ":" & ColLetter(finCol) & CStr(lastData)
         finL = ColLetter(AddendCol(cols, "coupNkdRub", finCol, 6)) & CStr(totalRow)
         totalL = ColLetter(finCol) & CStr(totalRow)
         orangeL = ColLetter(finCol) & CStr(orange)
-        WriteTotalFormula ws, totalRow, finCol, "=ЕСЛИ((СУММ(" & span & ")+" & finL & ")>24000000;24000000;СУММ(" & span & ")+" & finL & ")"
+        WriteTotalFormula ws, totalRow, finCol, FinTotalFormula(cols, span, finL, extraBp)
         WriteTotalFormula ws, orange, finCol, "=ЕСЛИ(" & totalL & "<24000000;0;СУММ(" & span & ")-" & totalL & "+" & finL & ")"
     End If
     If taxCol > 0 And finCol > 0 And rateCol > 0 Then
@@ -1288,8 +1295,54 @@ Private Sub WriteCanonFinTotals(ByVal ws As Worksheet, ByVal cols As Object, ByV
         WriteTotalFormula ws, totalRow, taxCol, "=ЕСЛИ(" & totalL & ">0;ОКРУГЛ(" & totalL & "*" & ColLetter(rateCol) & CStr(totalRow) & "%;0);0)"
         WriteTotalFormula ws, orange, taxCol, "=ЕСЛИ(" & orangeL & ">0;ОКРУГЛ(" & orangeL & "*" & ColLetter(rateCol) & CStr(orange) & "%;0);0)"
     End If
-    LogInfo "итог", "формулы «Всего» " & CStr(totalRow) & " и строки " & CStr(orange) & ": иные доходы, купонный расход, 1530, 201, финрезультат, налог"
+    LogInfo "итог", "формулы «Всего» " & CStr(totalRow) & " и строки " & CStr(orange) & ": суммы столбцов, 1530, 201, финрезультат, налог"
 End Sub
+
+Private Sub WritePlainTotalSums(ByVal ws As Worksheet, ByVal cols As Object, ByVal totalRow As Long, ByVal startRow As Long, ByVal lastData As Long)
+    Dim keys As Variant
+    Dim i As Long
+    Dim col As Long
+    Dim seen As Object
+    Set seen = CreateObject("Scripting.Dictionary")
+    keys = Array("costNom", "costRub", "nkd1", "nkd2", "nkd3", "nkdCoup1", "nkdCoup2", "nkdCoup3", "commExchBuy", "commBuy", "commBuy2", "counterBuy", "nonmarket", "matBenefit", "matTax", "saleQty", "saleAmt1", "saleAmt2", "saleNkd", "saleNkd2", "commExchSale", "saleComm", "saleCounter", "coupSum", "coupRub", "coupNkdRub", "coupExp")
+    For i = LBound(keys) To UBound(keys)
+        col = ColOf(cols, CStr(keys(i)))
+        If col <= 1 Then GoTo NextPlain
+        If seen.Exists(CStr(col)) Then GoTo NextPlain
+        seen.Add CStr(col), 1
+        WriteSumFormula ws, totalRow, col, startRow, lastData
+NextPlain:
+    Next i
+End Sub
+
+Private Sub WriteQtyFactTotal(ByVal ws As Worksheet, ByVal cols As Object, ByVal totalRow As Long, ByVal startRow As Long, ByVal lastData As Long)
+    Dim qtyCol As Long
+    Dim saleCol As Long
+    Dim span As String
+    qtyCol = ColOf(cols, "qtyFact")
+    If qtyCol <= 1 Then Exit Sub
+    span = ColLetter(qtyCol) & CStr(startRow) & ":" & ColLetter(qtyCol) & CStr(lastData)
+    saleCol = ColOf(cols, "saleQty")
+    If saleCol > 1 Then
+        WriteTotalFormula ws, totalRow, qtyCol, "=СУММ(" & span & ")-" & ColLetter(saleCol) & CStr(totalRow)
+    Else
+        WriteSumFormula ws, totalRow, qtyCol, startRow, lastData
+    End If
+End Sub
+
+Private Function ExpenseTotalFormula(ByVal cols As Object, ByVal expCol As Long, ByVal totalRow As Long, ByVal startRow As Long, ByVal lastData As Long, ByVal extraRow As Long) As String
+    Dim bpCol As Long
+    ExpenseTotalFormula = SumPlus(expCol, AddendCol(cols, "coupExp", expCol, 4), totalRow, startRow, lastData)
+    bpCol = ColOf(cols, "coupExp")
+    If bpCol > 0 And extraRow > totalRow Then ExpenseTotalFormula = ExpenseTotalFormula & "+" & ColLetter(bpCol) & CStr(extraRow)
+End Function
+
+Private Function FinTotalFormula(ByVal cols As Object, ByVal span As String, ByVal finL As String, ByVal extraRow As Long) As String
+    Dim bpCol As Long
+    FinTotalFormula = "=ЕСЛИ((СУММ(" & span & ")+" & finL & ")>24000000;24000000;СУММ(" & span & ")+" & finL & ")"
+    bpCol = ColOf(cols, "coupExp")
+    If bpCol > 0 And extraRow > 0 Then FinTotalFormula = FinTotalFormula & "-" & ColLetter(bpCol) & CStr(extraRow)
+End Function
 
 Private Sub WriteSumFormula(ByVal ws As Worksheet, ByVal rowNum As Long, ByVal col As Long, ByVal startRow As Long, ByVal lastData As Long)
     WriteTotalFormula ws, rowNum, col, "=СУММ(" & ColLetter(col) & CStr(startRow) & ":" & ColLetter(col) & CStr(lastData) & ")"
