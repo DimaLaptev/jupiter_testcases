@@ -5213,8 +5213,8 @@ RepoLimits:
     If ColOf(cols, "rateRepo") > 0 And ColOf(cols, "expense") > 0 And ColOf(cols, "pay2") > 0 And ColOf(cols, "pay1") > 0 And ColOf(cols, "rub1") > 0 And ColOf(cols, "nkd1r") > 0 Then
         RepoFormula ws, rowNum, ColOf(cols, "rateRepo"), "=ОКРУГЛ((-" & an & "/(" & ColLetter(ColOf(cols, "pay2")) & CStr(rowNum) & "-" & ColLetter(ColOf(cols, "pay1")) & CStr(rowNum) & ")*365*100/(" & ColLetter(ColOf(cols, "rub1")) & CStr(rowNum) & "+" & ColLetter(ColOf(cols, "nkd1r")) & CStr(rowNum) & "));2)"
     End If
-    If ColOf(cols, "limRub") > 0 Then If Left$(CStr(ws.Cells(rowNum, ColOf(cols, "limRub")).Formula), 1) <> "=" Then RepoFormula ws, rowNum, ColOf(cols, "limRub"), "=16,5*1,8"
-    If ColOf(cols, "limFx") > 0 Then If Left$(CStr(ws.Cells(rowNum, ColOf(cols, "limFx")).Formula), 1) <> "=" Then RepoFormula ws, rowNum, ColOf(cols, "limFx"), "=16,5*0,8"
+    If ColOf(cols, "limRub") > 0 Then If Not ws.Cells(rowNum, ColOf(cols, "limRub")).HasFormula Then RepoFormula ws, rowNum, ColOf(cols, "limRub"), "=16,5*1,8"
+    If ColOf(cols, "limFx") > 0 Then If Not ws.Cells(rowNum, ColOf(cols, "limFx")).HasFormula Then RepoFormula ws, rowNum, ColOf(cols, "limFx"), "=16,5*0,8"
 End Sub
 
 Private Function MapRepo(ByVal ws As Worksheet) As Object
@@ -5411,9 +5411,28 @@ Private Sub RepoFxFormula(ByVal ws As Worksheet, ByVal cols As Object, ByVal row
 End Sub
 
 Private Sub RepoFormula(ByVal ws As Worksheet, ByVal rowNum As Long, ByVal col As Long, ByVal formulaText As String)
+    Dim cell As Range
+    Dim eng As String
     If col < 1 Or Len(formulaText) = 0 Then Exit Sub
+    Set cell = ws.Cells(rowNum, col)
     On Error Resume Next
-    ws.Cells(rowNum, col).FormulaLocal = formulaText
+    If InStr(1, CStr(cell.NumberFormat), "@") > 0 Then cell.NumberFormat = "General"
+    cell.FormulaLocal = formulaText
+    If Not cell.HasFormula Then
+        cell.NumberFormat = "General"
+        cell.ClearContents
+        cell.FormulaLocal = formulaText
+    End If
+    If Not cell.HasFormula Then
+        eng = formulaText
+        eng = Replace(eng, "16,5", "16.5")
+        eng = Replace(eng, "ЕСЛИ", "IF")
+        eng = Replace(eng, "ОКРУГЛ", "ROUND")
+        eng = Replace(eng, "Ч(", "N(")
+        eng = Replace(eng, ";", ",")
+        cell.NumberFormat = "General"
+        cell.Formula = eng
+    End If
     On Error GoTo 0
 End Sub
 
