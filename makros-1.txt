@@ -531,6 +531,8 @@ Private Function TransferDeals(ByVal brokerWs As Worksheet, ByVal regWs As Works
         End If
     Next item
 
+    stepName = "инвестор"
+    FillEmptyInvestors regWs, cols
     stepName = "формат количества"
     FixQtyFormats regWs, cols
     stepName = "материальная выгода"
@@ -551,7 +553,7 @@ Private Function SheetMatchesClient(ByVal brokerWs As Worksheet, ByVal regWs As 
     Dim codeOk As Boolean
 
     brokerFio = Norm(ReadBrokerFio(brokerWs))
-    regFio = Norm(FindLabeled(regWs, "ФИО"))
+    regFio = Norm(RegisterClientFio(regWs))
     brokerCode = ReadBrokerCode(brokerWs)
     regCode = InvestorCode(regWs)
     fioOk = FioSame(brokerFio, regFio)
@@ -603,6 +605,7 @@ Private Function WritePurchase(ByVal ws As Worksheet, ByVal cols As Object, ByVa
     FillPurchase ws, cols, newRow, deal, isNew, cem, clientCode, cemMiss
     StyleDataRow ws, cols, newRow, tmpl
     FillZerosExceptCoupons ws, cols, newRow
+    EnsureInvestor ws, cols, newRow
     If Len(cemMiss) > 0 Then
         errFlag = "error"
         errText = cemMiss
@@ -632,8 +635,8 @@ Private Sub FillPurchase(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowN
     If Len(paperName) = 0 Then paperName = CStr(deal("name"))
 
     PutCell ws, cols, rowNum, "code", CStr(deal("isin"))
+    EnsureInvestor ws, cols, rowNum
     If isNew Then
-        PutCell ws, cols, rowNum, "investor", PaperFilled(ws, cols, "investor", rowNum)
         If Len(Trim$(CStr(CellByKey(ws, cols, rowNum, "status")))) = 0 Then
             PutCell ws, cols, rowNum, "status", PaperFilled(ws, cols, "status", rowNum)
         End If
@@ -1030,7 +1033,7 @@ Private Sub FillZerosExceptCoupons(ByVal ws As Worksheet, ByVal cols As Object, 
         If InStr(text, "код") > 0 Then GoTo NextZero
         If InStr(text, "наименован") > 0 Then GoTo NextZero
         If InStr(text, "выпуск") > 0 Then GoTo NextZero
-        If InStr(text, "инвестор") > 0 Then GoTo NextZero
+        If InStr(1, text, "инвестор", vbTextCompare) > 0 Then GoTo NextZero
         If InStr(text, "статус") > 0 Then GoTo NextZero
         If InStr(text, "режим") > 0 Then GoTo NextZero
         If InStr(text, "тип") > 0 Then GoTo NextZero
@@ -1211,7 +1214,7 @@ Private Sub ExpandTotals(ByVal ws As Worksheet, ByVal cols As Object)
         If dropped > 0 Then
             lastSec = LastSecurityRow(ws, cols)
             totalRow = FindSheetTotal(ws, cols, lastSec)
-            LogInfo "итог", "убраны строки над «Всего»: " & CStr(dropped)
+            LogInfo "итог", "очищены строки над «Всего»: " & CStr(dropped)
         End If
     End If
     If totalRow = 0 Then
@@ -1243,7 +1246,7 @@ Private Sub ExpandTotals(ByVal ws As Worksheet, ByVal cols As Object)
     If totalRow > 0 Then WriteCanonFinTotals ws, cols, totalRow, lastData, SumStartOf(cols)
     note = note & ", диапазоны до " & CStr(lastData)
     If removed > 0 Then note = note & ". Убраны прежние строки «Всего» в середине: " & CStr(removed)
-    If dropped > 0 Then note = note & ". Убраны строки над «Всего»: " & CStr(dropped)
+    If dropped > 0 Then note = note & ". Очищены строки над «Всего»: " & CStr(dropped)
     LogInfo "итог", note
 End Sub
 
@@ -1486,10 +1489,9 @@ Private Function DropRowsAboveTotal(ByVal ws As Worksheet, ByVal cols As Object,
         If IsNumberRow(ws, r) Then Exit Do
         If SheetTotalAt(ws, r) Then Exit Do
         If RowHasFooterWord(ws, r) Then Exit Do
-        If ThresholdRow(ws, r) Then Exit Do
         If RowIsPaper(ws, cols, r) Then Exit Do
-        If Not DeleteSheetRow(ws, r) Then
-            LogInfo "итог", "не удалилась строка " & CStr(r) & " над «Всего»"
+        If Not ClearSheetRow(ws, r) Then
+            LogInfo "итог", "не очистилась строка " & CStr(r) & " над «Всего»"
             Exit Do
         End If
         DropRowsAboveTotal = DropRowsAboveTotal + 1
@@ -1929,6 +1931,16 @@ Private Function FormulaText(ByVal ws As Worksheet, ByVal rowNum As Long, ByVal 
     On Error GoTo 0
 End Function
 
+Private Function ClearSheetRow(ByVal ws As Worksheet, ByVal rowNum As Long) As Boolean
+    On Error GoTo BadClear
+    UnmergeHorizontal ws, rowNum
+    ws.Rows(rowNum).ClearContents
+    ClearSheetRow = True
+    Exit Function
+BadClear:
+    ClearSheetRow = False
+End Function
+
 Private Function DeleteSheetRow(ByVal ws As Worksheet, ByVal rowNum As Long) As Boolean
     Dim c As Long
     Dim area As Range
@@ -2089,6 +2101,7 @@ Private Sub RefreshPurchaseDates(ByVal ws As Worksheet, ByVal cols As Object, By
     PutWhen ws, cols, rowNum, "dateBuy", deal("ticks")
     PutWhen ws, cols, rowNum, "dateRight", deal("secWhen")
     PutWhen ws, cols, rowNum, "datePay", deal("payWhen")
+    EnsureInvestor ws, cols, rowNum
     LogDeal deal, ws.Name & "!" & ws.Cells(rowNum, 1).Address(False, False), "номер уже был, обновлены даты покупки", "", "", ""
 End Sub
 
@@ -2208,6 +2221,7 @@ Private Function MapRegister(ByVal ws As Worksheet) As Object
     cols("saleSource") = FindColNth(ws, headerRow, "источник информации", "", 2)
     cols("saleQuote") = FindColNth(ws, headerRow, "дата котировки", "", 2)
     cols("investor") = FindCol(ws, headerRow, "инвестор", "")
+    If CLng(cols("investor")) = 0 Then cols("investor") = FindExactHeader(ws, headerRow, "инвестор")
     cols("status") = FindCol(ws, headerRow, "статус", "")
     cols("issue") = FindCol(ws, headerRow, "выпуск", "")
     cols("curNom") = FindCol(ws, headerRow, "валюты номинала", "цены|расчет")
@@ -4078,6 +4092,11 @@ End Function
 
 Private Function RegisterClientFio(ByVal ws As Worksheet) As String
     Dim text As String
+    text = NameFromFioCell(ws.Cells(11, 4))
+    If Len(text) > 0 Then
+        RegisterClientFio = text
+        Exit Function
+    End If
     text = FindLabeled(ws, "ФИО")
     If Len(text) > 0 Then
         RegisterClientFio = text
@@ -4085,6 +4104,134 @@ Private Function RegisterClientFio(ByVal ws As Worksheet) As String
     End If
     RegisterClientFio = ws.Name
 End Function
+
+Private Function NameFromFioCell(ByVal cell As Range) As String
+    Dim text As String
+    On Error GoTo EmptyFio
+    If IsError(cell.Value) Then Exit Function
+    text = Trim$(Replace$(CStr(cell.Value), ChrW(160), " "))
+    If InStr(text, "/") > 0 Then text = Trim$(Left$(text, InStr(text, "/") - 1))
+    If StrComp(Left$(text, 3), "ФИО", vbTextCompare) = 0 Then
+        text = Trim$(Mid$(text, 4))
+        Do While Len(text) > 0
+            If Left$(text, 1) = ":" Or Left$(text, 1) = " " Or Left$(text, 1) = "." Then
+                text = Mid$(text, 2)
+            Else
+                Exit Do
+            End If
+        Loop
+        text = Trim$(text)
+    End If
+    If Len(text) = 0 Then Exit Function
+    If IsNumeric(Replace$(text, " ", "")) Then Exit Function
+    NameFromFioCell = text
+    Exit Function
+EmptyFio:
+    NameFromFioCell = ""
+End Function
+
+Private Function CleanText(ByVal text As String) As String
+    text = Replace$(text, ChrW(160), " ")
+    text = Replace$(text, vbCr, " ")
+    text = Replace$(text, vbLf, " ")
+    Do While InStr(text, "  ") > 0
+        text = Replace$(text, "  ", " ")
+    Loop
+    CleanText = Trim$(text)
+End Function
+
+Private Function FindExactHeader(ByVal ws As Worksheet, ByVal headerRow As Long, ByVal word As String) As Long
+    Dim r As Long
+    Dim c As Long
+    Dim r0 As Long
+    Dim text As String
+    If headerRow < 1 Then headerRow = 19
+    r0 = headerRow - 8
+    If r0 < 1 Then r0 = 1
+    For r = r0 To headerRow + 4
+        For c = 1 To 20
+            text = ""
+            On Error Resume Next
+            text = CleanText(CellMergeText(ws.Cells(r, c)))
+            Err.Clear
+            On Error GoTo 0
+            text = Replace$(text, ":", "")
+            If StrComp(text, word, vbTextCompare) = 0 Then
+                FindExactHeader = c
+                Exit Function
+            End If
+        Next c
+    Next r
+End Function
+
+Private Function InvestorCol(ByVal ws As Worksheet, ByVal cols As Object) As Long
+    Dim col As Long
+    Dim headerRow As Long
+    col = ColOf(cols, "investor")
+    If col > 0 Then
+        InvestorCol = col
+        Exit Function
+    End If
+    headerRow = ColOf(cols, "headerRow")
+    If headerRow = 0 Then headerRow = ColOf(cols, "header")
+    col = FindExactHeader(ws, headerRow, "инвестор")
+    If col > 0 Then
+        If cols.Exists("investor") Then
+            cols("investor") = col
+        Else
+            cols.Add "investor", col
+        End If
+    End If
+    InvestorCol = col
+End Function
+
+Private Function EnsureInvestor(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As Long) As Boolean
+    Dim col As Long
+    Dim current As String
+    Dim investorName As String
+    Dim topRow As Long
+    col = InvestorCol(ws, cols)
+    If col = 0 Or rowNum < 1 Then Exit Function
+    current = CleanText(OwnCellText(ws.Cells(rowNum, col)))
+    If current = "0" Then current = ""
+    If Len(current) > 0 Then Exit Function
+    investorName = CleanText(CStr(PaperFilled(ws, cols, "investor", rowNum)))
+    If investorName = "0" Then investorName = ""
+    If Len(investorName) = 0 Then investorName = ShortFio(RegisterClientFio(ws))
+    If Len(investorName) = 0 Then Exit Function
+    On Error Resume Next
+    If ws.Cells(rowNum, col).MergeCells Then
+        topRow = ws.Cells(rowNum, col).MergeArea.Row
+        If cols.Exists("firstData") Then
+            If topRow >= CLng(cols("firstData")) Then ws.Cells(rowNum, col).MergeArea.UnMerge
+        End If
+    End If
+    Err.Clear
+    On Error GoTo 0
+    ws.Cells(rowNum, col).NumberFormat = "@"
+    ws.Cells(rowNum, col).Value = investorName
+    EnsureInvestor = True
+End Function
+
+Private Sub FillEmptyInvestors(ByVal ws As Worksheet, ByVal cols As Object)
+    Dim r As Long
+    Dim lastRow As Long
+    Dim n As Long
+    Dim headerName As String
+    Dim col As Long
+    If cols Is Nothing Then Exit Sub
+    col = InvestorCol(ws, cols)
+    headerName = ShortFio(RegisterClientFio(ws))
+    lastRow = LastSecurityRow(ws, cols)
+    If col > 0 And lastRow >= CLng(cols("firstData")) Then
+        For r = CLng(cols("firstData")) To lastRow
+            If RowIsPaper(ws, cols, r) Then
+                If EnsureInvestor(ws, cols, r) Then n = n + 1
+            End If
+        Next r
+    End If
+    LogInfo "клиент", "лист «" & ws.Name & "»: D11 «" & NameFromFioCell(ws.Cells(11, 4)) & "», короткое «" & headerName & "», колонка Инвестор " & CStr(col) & ", пустых заполнено " & CStr(n)
+End Sub
 
 Private Function FindSectionRow(ByVal ws As Worksheet, ByVal mark As String, ByVal word As String) As Long
     Dim r As Long
@@ -4124,6 +4271,33 @@ Private Function IsLaterSection(ByVal ws As Worksheet, ByVal rowNum As Long, ByV
     text = Trim$(CStr(ws.Cells(rowNum, 1).Value))
     If Len(text) = 0 Then Exit Function
     IsLaterSection = (text Like "#.*" Or text Like "#,*") And InStr(1, text, "информац", vbTextCompare) > 0
+End Function
+
+Private Function HeaderColNot(ByVal ws As Worksheet, ByVal headerRow As Long, ByVal fragment As String, ByVal mustNot As String) As Long
+    Dim c As Long
+    Dim text As String
+    Dim needle As String
+    Dim parts() As String
+    Dim i As Long
+    Dim blocked As Boolean
+    needle = FoldHeader(fragment)
+    parts = Split(mustNot, "|")
+    If headerRow < 1 Or Len(needle) = 0 Then Exit Function
+    For c = 1 To 90
+        text = FoldHeader(HeaderCellText(ws, headerRow, c))
+        If InStr(1, text, needle, vbTextCompare) = 0 Then GoTo NextHeaderNot
+        blocked = False
+        For i = LBound(parts) To UBound(parts)
+            If Len(parts(i)) > 0 Then
+                If InStr(1, text, FoldHeader(parts(i)), vbTextCompare) > 0 Then blocked = True
+            End If
+        Next i
+        If Not blocked Then
+            HeaderColNot = c
+            Exit Function
+        End If
+NextHeaderNot:
+    Next c
 End Function
 
 Private Function HeaderCol(ByVal ws As Worksheet, ByVal headerRow As Long, ByVal fragment As String) As Long
@@ -5502,6 +5676,11 @@ Private Function ApplyCoupons(ByVal coupWs As Worksheet, ByVal regWs As Workshee
     Dim keys As Variant
     Dim i As Long
     Dim j As Long
+    Dim nSeen As Long
+    Dim nMark As Long
+    Dim nName As Long
+    Dim nBadDate As Long
+    Dim sampleName As String
     clientShort = ShortFio(brokerFio)
     If Len(clientShort) = 0 Then
         LogInfo "купон", "в отчёте нет ФИО, файл купонов не разобран. A6: «" & Left$(FlatHeader(headerSample), 120) & "»"
@@ -5518,18 +5697,29 @@ Private Function ApplyCoupons(ByVal coupWs As Worksheet, ByVal regWs As Workshee
         LogInfo "купон", "в регистре нет блока «Дата выплаты купона на брокерский счет»"
         Exit Function
     End If
+    If CLng(map("fl")) = 0 Then
+        LogInfo "купон", "лист «" & regWs.Name & "»: нет колонки ФЛ"
+        Exit Function
+    End If
     lastRow = coupWs.Cells(coupWs.Rows.Count, CLng(map("isin"))).End(xlUp).Row
     Set grouped = CreateObject("Scripting.Dictionary")
     For r = 2 To lastRow
+        nSeen = nSeen + 1
         mark = LCase$(Trim$(CStr(coupWs.Cells(r, CLng(map("fl"))).Value)))
         If Left$(mark, 1) <> "ф" Then GoTo NextCoup
+        nMark = nMark + 1
         fio = ShortFio(CStr(coupWs.Cells(r, CLng(map("fio"))).Value))
+        If Len(sampleName) = 0 Then sampleName = fio
         If StrComp(fio, clientShort, vbTextCompare) <> 0 Then GoTo NextCoup
+        nName = nName + 1
         isin = Trim$(CStr(coupWs.Cells(r, CLng(map("isin"))).Value))
         If Len(isin) = 0 Then GoTo NextCoup
         payDate = DateVal(coupWs.Cells(r, CLng(map("pay"))).Value)
         bankDate = DateVal(coupWs.Cells(r, CLng(map("bank"))).Value)
-        If Not IsDate(payDate) Or Not IsDate(bankDate) Then GoTo NextCoup
+        If Not IsDate(payDate) Or Not IsDate(bankDate) Then
+            nBadDate = nBadDate + 1
+            GoTo NextCoup
+        End If
         qty = NumVal(coupWs.Cells(r, CLng(map("qty"))).Value)
         amount = NumVal(coupWs.Cells(r, CLng(map("sum"))).Value)
         cur = Trim$(CStr(coupWs.Cells(r, CLng(map("cur"))).Value))
@@ -5541,7 +5731,10 @@ Private Function ApplyCoupons(ByVal coupWs As Worksheet, ByVal regWs As Workshee
         grouped(key) = AddCoupTotals(CStr(grouped(key)), qty, amount)
 NextCoup:
     Next r
-    If grouped.Count = 0 Then Exit Function
+    If grouped.Count = 0 Then
+        LogInfo "купон", "лист «" & regWs.Name & "»: выплат 0. Ищем «" & clientShort & "». Строк " & CStr(nSeen) & ", пометка ф " & CStr(nMark) & ", это ФИО " & CStr(nName) & ", без даты " & CStr(nBadDate) & ". Пример ФИО «" & sampleName & "». Колонки: депонент " & CStr(map("fio")) & ", фл " & CStr(map("fl"))
+        Exit Function
+    End If
     keys = grouped.Keys
     For i = LBound(keys) To UBound(keys) - 1
         For j = i + 1 To UBound(keys)
@@ -5568,7 +5761,7 @@ Private Function CouponFileCols(ByVal ws As Worksheet) As Object
     cols("pay") = HeaderCol(ws, 1, "дата выплаты депоненту")
     cols("bank") = HeaderCol(ws, 1, "дата поступления")
     cols("fl") = HeaderCol(ws, 1, "фл")
-    cols("fio") = HeaderCol(ws, 1, "депонент")
+    cols("fio") = HeaderColNot(ws, 1, "депонент", "дата|выплат")
     cols("account") = HeaderCol(ws, 1, "счета выплаты")
     If CLng(cols("account")) = 0 Then cols("account") = HeaderCol(ws, 1, "счета")
     If CLng(cols("isin")) = 0 Or CLng(cols("fio")) = 0 Or CLng(cols("sum")) = 0 Or CLng(cols("pay")) = 0 Or CLng(cols("bank")) = 0 Then Exit Function
@@ -5883,8 +6076,13 @@ Private Function ShortFio(ByVal text As String) As String
     Dim words() As String
     Dim i As Long
     text = Trim$(text)
+    text = Replace$(text, ChrW(160), " ")
     If InStr(text, "/") > 0 Then text = Trim$(Left$(text, InStr(text, "/") - 1))
-    text = Replace$(text, "  ", " ")
+    text = Replace$(text, ". ", ".")
+    text = Replace$(text, " .", ".")
+    Do While InStr(text, "  ") > 0
+        text = Replace$(text, "  ", " ")
+    Loop
     If Len(text) = 0 Then Exit Function
     words = Split(text, " ")
     If UBound(words) >= 2 Then
