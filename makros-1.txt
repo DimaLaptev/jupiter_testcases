@@ -531,6 +531,10 @@ Private Function TransferDeals(ByVal brokerWs As Worksheet, ByVal regWs As Works
         End If
     Next item
 
+    stepName = "формат количества"
+    FixQtyFormats regWs, cols
+    stepName = "материальная выгода"
+    RestoreMatBenefit regWs, cols
     stepName = "строка Всего"
     ExpandTotals regWs, cols
     stepName = "сверка сумм"
@@ -629,11 +633,9 @@ Private Sub FillPurchase(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowN
 
     PutCell ws, cols, rowNum, "code", CStr(deal("isin"))
     If isNew Then
-        If Len(Trim$(CStr(CellByKey(ws, cols, rowNum, "investor")))) = 0 Then
-            PutCell ws, cols, rowNum, "investor", FirstFilled(ws, cols, "investor", rowNum)
-        End If
+        PutCell ws, cols, rowNum, "investor", PaperFilled(ws, cols, "investor", rowNum)
         If Len(Trim$(CStr(CellByKey(ws, cols, rowNum, "status")))) = 0 Then
-            PutCell ws, cols, rowNum, "status", FirstFilled(ws, cols, "status", rowNum)
+            PutCell ws, cols, rowNum, "status", PaperFilled(ws, cols, "status", rowNum)
         End If
         PutCell ws, cols, rowNum, "issue", paperName
         If Len(Trim$(CStr(deal("nomCur")))) > 0 Then
@@ -781,6 +783,8 @@ Private Function WriteSale(ByVal ws As Worksheet, ByVal cols As Object, ByVal de
             StyleDataRow ws, cols, tailRow, lot
             WriteRegisterFormulas ws, cols, lot, True, buyPct, IsPercent(deal)
             WriteRegisterFormulas ws, cols, tailRow, False, buyPct, False
+            WriteMatBenefitFormula ws, cols, lot
+            WriteMatBenefitFormula ws, cols, tailRow
             NoteSale CStr(deal("dealNo"))
         End If
         assignedAmt = assignedAmt + partAmt
@@ -1145,6 +1149,10 @@ Private Sub ApplyRowFormats(ByVal ws As Worksheet, ByVal cols As Object, ByVal r
             If VarType(v) = vbString Then GoTo NextFmt
             If Not IsNumeric(v) Then GoTo NextFmt
         End If
+        If InStr(text, "количеств") > 0 Then
+            ws.Cells(rowNum, c).NumberFormat = "#,##0.00"
+            GoTo NextFmt
+        End If
         If InStr(text, "валюта") > 0 Then
             ws.Cells(rowNum, c).NumberFormat = "0"
         ElseIf InStr(text, "цена") > 0 And InStr(text, "валют") = 0 Then
@@ -1229,7 +1237,9 @@ Private Sub ExpandTotals(ByVal ws As Worksheet, ByVal cols As Object)
         note = "строка «Всего» " & CStr(totalRow) & ", блок после итога оставлен"
     End If
     MoveFinFormulaBelow ws, cols, totalRow, lastData
-    totalRow = FindSheetTotal(ws, cols, lastSec)
+    lastSec = LastSecurityRow(ws, cols)
+    If lastSec >= firstData Then lastData = lastSec
+    totalRow = FindSheetTotal(ws, cols, lastData)
     If totalRow > 0 Then WriteCanonFinTotals ws, cols, totalRow, lastData, SumStartOf(cols)
     note = note & ", диапазоны до " & CStr(lastData)
     If removed > 0 Then note = note & ". Убраны прежние строки «Всего» в середине: " & CStr(removed)
@@ -1423,9 +1433,12 @@ Private Function DropRowsAboveTotal(ByVal ws As Worksheet, ByVal cols As Object,
         If IsNumberRow(ws, r) Then Exit Do
         If SheetTotalAt(ws, r) Then Exit Do
         If RowHasFooterWord(ws, r) Then Exit Do
+        If ThresholdRow(ws, r) Then Exit Do
         If RowIsPaper(ws, cols, r) Then Exit Do
-        UnmergeHorizontal ws, r
-        ws.Rows(r).Delete Shift:=xlUp
+        If Not DeleteSheetRow(ws, r) Then
+            LogInfo "итог", "не удалилась строка " & CStr(r) & " над «Всего»"
+            Exit Do
+        End If
         DropRowsAboveTotal = DropRowsAboveTotal + 1
         r = r - 1
     Loop
@@ -1668,6 +1681,7 @@ Private Function LastSecurityRow(ByVal ws As Worksheet, ByVal cols As Object) As
         If Len(text) = 0 Then GoTo NextSec
         If InStr(text, "всего") > 0 Or InStr(text, "итого") > 0 Then GoTo NextSec
         If SmallCode(text) Then GoTo NextSec
+        If ThresholdRow(ws, r) Then GoTo NextSec
         LastSecurityRow = r
         Exit Function
 NextSec:
@@ -1840,6 +1854,45 @@ Private Function FormulaOf(ByVal ws As Worksheet, ByVal rowNum As Long, ByVal co
     Exit Function
 None:
     FormulaOf = ""
+End Function
+
+Private Function FormulaText(ByVal ws As Worksheet, ByVal rowNum As Long, ByVal col As Long) As String
+    Dim cell As Range
+    Dim localText As String
+    Dim eng As String
+    On Error Resume Next
+    Set cell = ws.Cells(rowNum, col)
+    If cell Is Nothing Then Exit Function
+    If cell.MergeCells Then
+        If cell.MergeArea.Row <> rowNum Or cell.MergeArea.Column <> col Then Exit Function
+    End If
+    localText = CStr(cell.FormulaLocal)
+    If Left$(localText, 1) = "=" Then
+        FormulaText = localText
+        Exit Function
+    End If
+    eng = CStr(cell.Formula)
+    If Left$(eng, 1) = "=" Then FormulaText = eng
+    On Error GoTo 0
+End Function
+
+Private Function DeleteSheetRow(ByVal ws As Worksheet, ByVal rowNum As Long) As Boolean
+    Dim c As Long
+    Dim area As Range
+    On Error Resume Next
+    For c = 1 To 120
+        If ws.Cells(rowNum, c).MergeCells Then
+            Set area = ws.Cells(rowNum, c).MergeArea
+            If Not area Is Nothing Then area.UnMerge
+        End If
+        Err.Clear
+    Next c
+    On Error GoTo BadDelete
+    ws.Rows(rowNum).Delete Shift:=xlUp
+    DeleteSheetRow = True
+    Exit Function
+BadDelete:
+    DeleteSheetRow = False
 End Function
 
 Private Function TopCell(ByVal cell As Range) As Range
@@ -2702,6 +2755,34 @@ Private Sub WriteMatBenefitFormula(ByVal ws As Worksheet, ByVal cols As Object, 
     PutFormulaLocal ws, cols, rowNum, "matBenefit", "=ОКРУГЛ((" & lowRef & "*" & qtyRef & ");2)-ОКРУГЛ((" & priceRef & "*" & qtyRef & ");2)"
 End Sub
 
+Private Sub RestoreMatBenefit(ByVal ws As Worksheet, ByVal cols As Object)
+    Dim r As Long
+    Dim lastRow As Long
+    Dim col As Long
+    Dim codeCol As Long
+    Dim n As Long
+    col = ColOf(cols, "matBenefit")
+    If col = 0 Then Exit Sub
+    If ColOf(cols, "marketLow") = 0 Or ColOf(cols, "qtyFact") = 0 Or ColOf(cols, "priceBuy") = 0 Then
+        LogInfo "выгода", "формула материальной выгоды не записана: нет столбца нижней границы, количества или цены"
+        Exit Sub
+    End If
+    codeCol = ColOf(cols, "code")
+    lastRow = LastSecurityRow(ws, cols)
+    If lastRow < CLng(cols("firstData")) Then Exit Sub
+    For r = CLng(cols("firstData")) To lastRow
+        If IsNumberRow(ws, r) Then GoTo NextBenefit
+        If codeCol > 0 Then
+            If Len(Trim$(OwnCellText(ws.Cells(r, codeCol)))) = 0 Then GoTo NextBenefit
+        End If
+        If Left$(FormulaOf(ws, r, col), 1) = "=" Then GoTo NextBenefit
+        WriteMatBenefitFormula ws, cols, r
+        n = n + 1
+NextBenefit:
+    Next r
+    If n > 0 Then LogInfo "выгода", "вместо числа поставлена формула материальной выгоды, строк: " & CStr(n)
+End Sub
+
 Private Function AppendMiss(ByVal text As String, ByVal piece As String) As String
     If Len(text) = 0 Then
         AppendMiss = "не заполнены: " & piece
@@ -3286,6 +3367,28 @@ NextFilled:
     Next r
 End Function
 
+Private Function PaperFilled(ByVal ws As Worksheet, ByVal cols As Object, ByVal key As String, ByVal skipRow As Long) As Variant
+    Dim r As Long
+    Dim lastRow As Long
+    Dim col As Long
+    Dim codeCol As Long
+    Dim text As String
+    col = ColOf(cols, key)
+    codeCol = ColOf(cols, "code")
+    If col = 0 Or codeCol = 0 Then Exit Function
+    lastRow = ws.Cells(ws.Rows.Count, col).End(xlUp).Row
+    For r = CLng(cols("firstData")) To lastRow
+        If r = skipRow Then GoTo NextPaperFilled
+        If Not PaperCode(Trim$(OwnCellText(ws.Cells(r, codeCol)))) Then GoTo NextPaperFilled
+        text = Trim$(OwnCellText(ws.Cells(r, col)))
+        If Len(text) = 0 Then GoTo NextPaperFilled
+        If InStr(1, text, "всего", vbTextCompare) > 0 Then GoTo NextPaperFilled
+        PaperFilled = text
+        Exit Function
+NextPaperFilled:
+    Next r
+End Function
+
 Private Function CellByKey(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As Long, ByVal key As String) As Variant
     Dim col As Long
     col = ColOf(cols, key)
@@ -3579,8 +3682,46 @@ Private Sub PutCell(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As
     End If
 End Sub
 
+Private Sub FixQtyFormats(ByVal ws As Worksheet, ByVal cols As Object)
+    Dim keys As Variant
+    Dim i As Long
+    Dim col As Long
+    Dim r As Long
+    Dim lastRow As Long
+    Dim v As Variant
+    If cols Is Nothing Then Exit Sub
+    keys = Array("qtyInit", "qtyFact", "saleQty")
+    lastRow = LastSecurityRow(ws, cols)
+    If lastRow < CLng(cols("firstData")) Then Exit Sub
+    For i = LBound(keys) To UBound(keys)
+        col = ColOf(cols, CStr(keys(i)))
+        If col = 0 Then GoTo NextQtyKey
+        For r = CLng(cols("firstData")) To lastRow
+            If IsNumberRow(ws, r) Then GoTo NextQtyRow
+            On Error Resume Next
+            v = ws.Cells(r, col).Value
+            If Err.Number <> 0 Then
+                Err.Clear
+                GoTo NextQtyRow
+            End If
+            On Error GoTo 0
+            If IsEmpty(v) Then GoTo NextQtyRow
+            If VarType(v) = vbString Then GoTo NextQtyRow
+            If IsNumeric(v) Then ws.Cells(r, col).NumberFormat = "#,##0.00"
+NextQtyRow:
+        Next r
+NextQtyKey:
+    Next i
+End Sub
+
 Private Sub PutNum(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As Long, ByVal key As String, ByVal value As Double)
+    Dim col As Long
     PutCell ws, cols, rowNum, key, value
+    If key <> "qtyInit" And key <> "qtyFact" And key <> "saleQty" Then Exit Sub
+    If Not cols.Exists(key) Then Exit Sub
+    col = CLng(cols(key))
+    If col = 0 Then Exit Sub
+    ws.Cells(rowNum, col).NumberFormat = "#,##0.00"
 End Sub
 
 Private Sub PutDate(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As Long, ByVal key As String, ByVal value As Variant)
@@ -3825,7 +3966,7 @@ Private Sub MoveFinFormulaBelow(ByVal ws As Worksheet, ByVal cols As Object, ByV
             GoTo NextThreshold
         End If
         If r = anchor + 1 Then GoTo NextThreshold
-        MoveOneThreshold ws, cols, r, anchor, lastData
+        LogInfo "итог", "формула 24 000 000 в строке " & CStr(r) & " над «Всего» не переписывается"
 NextThreshold:
     Next r
     If Not found Then LogInfo "итог", "формула 24 000 000 не найдена до строки " & CStr(lastRow)
@@ -3846,74 +3987,15 @@ Private Function LastSheetRow(ByVal ws As Worksheet) As Long
 End Function
 
 Private Sub MoveOneThreshold(ByVal ws As Worksheet, ByVal cols As Object, ByVal src As Long, ByVal totalRow As Long, ByVal lastData As Long)
-    Dim c As Long
-    Dim f As String
-    Dim startRow As Long
-    Dim saved(1 To 120) As String
-    Dim plain(1 To 120) As Variant
-    Dim hasPlain(1 To 120) As Boolean
-    For c = 1 To 120
-        saved(c) = FormulaOf(ws, src, c)
-        If Left$(saved(c), 1) <> "=" Then
-            If Len(Trim$(OwnCellText(ws.Cells(src, c)))) > 0 Then
-                plain(c) = ws.Cells(src, c).Value
-                hasPlain(c) = True
-            End If
-        End If
-    Next c
-    If src > 1 And src - 1 < totalRow And src - 1 > lastData Then lastData = src - 1
-    InsertDataRow ws, totalRow + 1
-    startRow = SumStartOf(cols)
-    For c = 1 To 120
-        If Left$(saved(c), 1) = "=" Then
-            If startRow < 2 Then startRow = RangeStart(saved(c))
-            f = RepairMovedFormula(saved(c), c, totalRow, totalRow + 1, lastData, startRow, cols)
-            If StrComp(f, saved(c), vbBinaryCompare) = 0 Then f = RetargetTotalFormula(saved(c), src, totalRow + 1, lastData, startRow)
-            WriteTotalFormula ws, totalRow + 1, c, f
-        ElseIf hasPlain(c) Then
-            ws.Cells(totalRow + 1, c).Value = plain(c)
-            ws.Cells(totalRow + 1, c).NumberFormat = ws.Cells(src, c).NumberFormat
-        End If
-    Next c
-    ws.Rows(src).ClearContents
-    If src < totalRow Then
-        UnmergeHorizontal ws, src
-        ws.Rows(src).Delete Shift:=xlUp
-    End If
-    LogInfo "итог", "формула 24 000 000 перенесена под строку «Всего» " & CStr(totalRow)
+    LogInfo "итог", "формула 24 000 000 в строке " & CStr(src) & " над «Всего» " & CStr(totalRow) & " не переписывается"
 End Sub
-
-Private Function RepairMovedFormula(ByVal formulaText As String, ByVal formulaCol As Long, ByVal totalRow As Long, ByVal formulaRow As Long, ByVal lastData As Long, ByVal startRow As Long, ByVal cols As Object) As String
-    Dim broken As Boolean
-    Dim col As String
-    Dim addCol As String
-    Dim finCol As Long
-    Dim rateCol As Long
-    broken = (InStr(1, formulaText, "ССЫЛКА", vbTextCompare) > 0 Or InStr(1, formulaText, "REF", vbTextCompare) > 0)
-    If InStr(1, formulaText, "24000000", vbTextCompare) > 0 And broken And formulaCol > 0 Then
-        col = ColLetter(formulaCol)
-        If formulaCol > 6 Then addCol = ColLetter(formulaCol - 6) Else addCol = col
-        If startRow < 2 Then startRow = 23
-        RepairMovedFormula = "=ЕСЛИ(" & col & CStr(totalRow) & "<24000000;0;СУММ(" & col & CStr(startRow) & ":" & col & CStr(lastData) & ")-" & col & CStr(totalRow) & "+" & addCol & CStr(totalRow) & ")"
-        Exit Function
-    End If
-    If broken And ColOf(cols, "taxSum") = formulaCol Then
-        finCol = ColOf(cols, "finrez")
-        rateCol = ColOf(cols, "taxRate")
-        If finCol > 0 And rateCol > 0 Then
-            RepairMovedFormula = "=ЕСЛИ(" & ColLetter(finCol) & CStr(formulaRow) & ">0;ОКРУГЛ(" & ColLetter(finCol) & CStr(formulaRow) & "*" & ColLetter(rateCol) & CStr(formulaRow) & "%;0);0)"
-            Exit Function
-        End If
-    End If
-    RepairMovedFormula = formulaText
-End Function
 
 Private Function ThresholdRow(ByVal ws As Worksheet, ByVal rowNum As Long) As Boolean
     Dim c As Long
     Dim f As String
     If rowNum < 1 Then Exit Function
     For c = 1 To 120
-        f = FormulaOf(ws, rowNum, c)
+        f = FormulaText(ws, rowNum, c)
         If InStr(1, f, "24000000", vbTextCompare) > 0 Then
             ThresholdRow = True
             Exit Function
