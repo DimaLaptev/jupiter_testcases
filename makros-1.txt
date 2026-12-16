@@ -531,6 +531,8 @@ Private Function TransferDeals(ByVal brokerWs As Worksheet, ByVal regWs As Works
         End If
     Next item
 
+    stepName = "инвестор"
+    FillEmptyInvestors regWs, cols
     stepName = "формат количества"
     FixQtyFormats regWs, cols
     stepName = "материальная выгода"
@@ -551,7 +553,7 @@ Private Function SheetMatchesClient(ByVal brokerWs As Worksheet, ByVal regWs As 
     Dim codeOk As Boolean
 
     brokerFio = Norm(ReadBrokerFio(brokerWs))
-    regFio = Norm(FindLabeled(regWs, "ФИО"))
+    regFio = Norm(RegisterClientFio(regWs))
     brokerCode = ReadBrokerCode(brokerWs)
     regCode = InvestorCode(regWs)
     fioOk = FioSame(brokerFio, regFio)
@@ -623,7 +625,6 @@ Private Sub FillPurchase(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowN
     Dim comm As Double
     Dim price As Double
     Dim paperName As String
-    Dim investorName As String
 
     price = CDbl(deal("price"))
     cost = CDbl(deal("amount"))
@@ -633,10 +634,8 @@ Private Sub FillPurchase(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowN
     If Len(paperName) = 0 Then paperName = CStr(deal("name"))
 
     PutCell ws, cols, rowNum, "code", CStr(deal("isin"))
+    EnsureInvestor ws, cols, rowNum
     If isNew Then
-        investorName = Trim$(CStr(PaperFilled(ws, cols, "investor", rowNum)))
-        If Len(investorName) = 0 Then investorName = ShortFio(RegisterClientFio(ws))
-        PutCell ws, cols, rowNum, "investor", investorName
         If Len(Trim$(CStr(CellByKey(ws, cols, rowNum, "status")))) = 0 Then
             PutCell ws, cols, rowNum, "status", PaperFilled(ws, cols, "status", rowNum)
         End If
@@ -2101,6 +2100,7 @@ Private Sub RefreshPurchaseDates(ByVal ws As Worksheet, ByVal cols As Object, By
     PutWhen ws, cols, rowNum, "dateBuy", deal("ticks")
     PutWhen ws, cols, rowNum, "dateRight", deal("secWhen")
     PutWhen ws, cols, rowNum, "datePay", deal("payWhen")
+    EnsureInvestor ws, cols, rowNum
     LogDeal deal, ws.Name & "!" & ws.Cells(rowNum, 1).Address(False, False), "номер уже был, обновлены даты покупки", "", "", ""
 End Sub
 
@@ -4090,6 +4090,11 @@ End Function
 
 Private Function RegisterClientFio(ByVal ws As Worksheet) As String
     Dim text As String
+    text = NameFromFioCell(ws.Cells(11, 4))
+    If Len(text) > 0 Then
+        RegisterClientFio = text
+        Exit Function
+    End If
     text = FindLabeled(ws, "ФИО")
     If Len(text) > 0 Then
         RegisterClientFio = text
@@ -4097,6 +4102,64 @@ Private Function RegisterClientFio(ByVal ws As Worksheet) As String
     End If
     RegisterClientFio = ws.Name
 End Function
+
+Private Function NameFromFioCell(ByVal cell As Range) As String
+    Dim text As String
+    On Error GoTo EmptyFio
+    If IsError(cell.Value) Then Exit Function
+    text = Trim$(Replace$(CStr(cell.Value), ChrW(160), " "))
+    If InStr(text, "/") > 0 Then text = Trim$(Left$(text, InStr(text, "/") - 1))
+    If StrComp(Left$(text, 3), "ФИО", vbTextCompare) = 0 Then
+        text = Trim$(Mid$(text, 4))
+        Do While Len(text) > 0
+            If Left$(text, 1) = ":" Or Left$(text, 1) = " " Or Left$(text, 1) = "." Then
+                text = Mid$(text, 2)
+            Else
+                Exit Do
+            End If
+        Loop
+        text = Trim$(text)
+    End If
+    If Len(text) = 0 Then Exit Function
+    If IsNumeric(Replace$(text, " ", "")) Then Exit Function
+    NameFromFioCell = text
+    Exit Function
+EmptyFio:
+    NameFromFioCell = ""
+End Function
+
+Private Function EnsureInvestor(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As Long) As Boolean
+    Dim col As Long
+    Dim current As String
+    Dim investorName As String
+    col = ColOf(cols, "investor")
+    If col = 0 Or rowNum < 1 Then Exit Function
+    current = Trim$(OwnCellText(ws.Cells(rowNum, col)))
+    If Len(current) > 0 Then Exit Function
+    investorName = Trim$(CStr(PaperFilled(ws, cols, "investor", rowNum)))
+    If Len(investorName) = 0 Then investorName = ShortFio(RegisterClientFio(ws))
+    If Len(investorName) = 0 Then Exit Function
+    PutCell ws, cols, rowNum, "investor", investorName
+    EnsureInvestor = True
+End Function
+
+Private Sub FillEmptyInvestors(ByVal ws As Worksheet, ByVal cols As Object)
+    Dim r As Long
+    Dim lastRow As Long
+    Dim n As Long
+    Dim headerName As String
+    If cols Is Nothing Then Exit Sub
+    If ColOf(cols, "investor") = 0 Then Exit Sub
+    lastRow = LastSecurityRow(ws, cols)
+    If lastRow < CLng(cols("firstData")) Then Exit Sub
+    headerName = ShortFio(RegisterClientFio(ws))
+    For r = CLng(cols("firstData")) To lastRow
+        If RowIsPaper(ws, cols, r) Then
+            If EnsureInvestor(ws, cols, r) Then n = n + 1
+        End If
+    Next r
+    If n > 0 Then LogInfo "клиент", "пустая колонка «Инвестор» заполнена: «" & headerName & "», строк " & CStr(n)
+End Sub
 
 Private Function FindSectionRow(ByVal ws As Worksheet, ByVal mark As String, ByVal word As String) As Long
     Dim r As Long
