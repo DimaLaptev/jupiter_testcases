@@ -6230,6 +6230,12 @@ Private Sub AppendCouponDate(ByVal cell As Range, ByVal payDate As Date)
     cell.NumberFormat = "@"
 End Sub
 
+Private Function LocalNumber(ByVal amount As Double) As String
+    Dim dec As String
+    dec = Application.International(xlDecimalSeparator)
+    LocalNumber = Replace$(Format$(amount, "0.00"), ".", dec)
+End Function
+
 Private Sub AppendPaySum(ByVal cell As Range, ByVal amount As Double)
     Dim f As String
     Dim piece As String
@@ -6238,7 +6244,7 @@ Private Sub AppendPaySum(ByVal cell As Range, ByVal amount As Double)
     Dim fmt As String
     Dim failNo As Long
     Dim failText As String
-    piece = Replace$(Format$(amount, "0.00"), ".", ",")
+    piece = LocalNumber(amount)
     Set target = cell
     merged = ""
     f = ""
@@ -6269,7 +6275,7 @@ Private Sub AppendPaySum(ByVal cell As Range, ByVal amount As Double)
     ElseIf Len(Trim$(f)) = 0 Or NumVal(target.Value) = 0 Then
         target.FormulaLocal = "=" & piece
     Else
-        target.FormulaLocal = "=" & Replace$(Format$(NumVal(target.Value), "0.00"), ".", ",") & "+" & piece
+        target.FormulaLocal = "=" & LocalNumber(NumVal(target.Value)) & "+" & piece
     End If
     Exit Sub
 PayFail:
