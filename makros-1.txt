@@ -5927,6 +5927,8 @@ Private Function WriteOneCoupon(ByVal ws As Worksheet, ByVal cols As Object, ByV
     Dim wroteCol As Long
     Dim who As String
     Dim place As String
+    Dim failNo As Long
+    Dim failText As String
     parts = Split(packed, "|")
     isin = parts(0)
     payDate = CDate(CDbl(parts(1)))
@@ -5935,13 +5937,20 @@ Private Function WriteOneCoupon(ByVal ws As Worksheet, ByVal cols As Object, ByV
     kind = parts(4)
     qty = NumVal(parts(5))
     amount = NumVal(parts(6))
-    stepName = "запись купона " & isin
+    On Error GoTo CoupWriteFail
+    stepName = "поиск строки " & isin
     rowNum = FirstIsinRow(ws, cols, isin)
     If rowNum = 0 Then
         LogInfo "купон", "ISIN " & isin & " в регистре нет, выплата " & Format$(payDate, "dd.mm.yyyy") & " не записана"
         Exit Function
     End If
+    stepName = "проверка даты " & isin & " " & CoupCellPlace(ws, rowNum, ColOf(cols, "coupDate"))
+    If ColOf(cols, "coupDate") = 0 Then
+        LogInfo "купон", "ISIN " & isin & ": нет колонки даты выплаты купона"
+        Exit Function
+    End If
     If CouponDateListed(ws.Cells(rowNum, ColOf(cols, "coupDate")).Value, payDate) Then Exit Function
+    stepName = "количество на дату поступления " & isin & ", строка " & CStr(rowNum)
     held = HeldQty(ws, cols, isin, bankDate)
     If Abs(held - qty) > 0.001 Then
         LogInfo "купон", "ISIN " & isin & ", поступление " & Format$(bankDate, "dd.mm.yyyy") & ": в файле " & NumText(qty) & " шт., в регистре " & NumText(held) & ". Выплата не записана"
@@ -5950,28 +5959,43 @@ Private Function WriteOneCoupon(ByVal ws As Worksheet, ByVal cols As Object, ByV
     If IsRuble(cur) Or Len(cur) = 0 Then
         fx = 1
     Else
+        stepName = "курс " & cur & " на " & Format$(payDate, "dd.mm.yyyy")
         fx = LookupRate(rates, cur, payDate)
         If fx <= 0 Then
             LogInfo "купон", "нет курса " & cur & " на " & Format$(payDate, "dd.mm.yyyy") & ", ISIN " & isin
             Exit Function
         End If
     End If
+    stepName = "перенос НКД " & isin
     moved = MoveCouponNkd(ws, cols, isin, bankDate, qty)
     sumCol = ColOf(cols, "coupSum")
     rubCol = sumCol + 1
     moveCol = sumCol + 3
     If kind = "306" Then
+        stepName = "дата выплаты " & isin & " " & CoupCellPlace(ws, rowNum, ColOf(cols, "coupDate"))
         AppendCouponDate ws.Cells(rowNum, ColOf(cols, "coupDate")), payDate
+        stepName = "сумма купона " & isin & " " & CoupCellPlace(ws, rowNum, sumCol)
         AppendPaySum ws.Cells(rowNum, sumCol), amount
-        If ColOf(cols, "coupCur") > 0 Then ws.Cells(rowNum, ColOf(cols, "coupCur")).Value = CurCode(cur, "RUR")
-        If ColOf(cols, "coupRate") > 0 Then ws.Cells(rowNum, ColOf(cols, "coupRate")).Value = fx
+        If ColOf(cols, "coupCur") > 0 Then
+            stepName = "валюта купона " & isin & " " & CoupCellPlace(ws, rowNum, ColOf(cols, "coupCur"))
+            ws.Cells(rowNum, ColOf(cols, "coupCur")).Value = CurCode(cur, "RUR")
+        End If
+        If ColOf(cols, "coupRate") > 0 Then
+            stepName = "курс купона " & isin & " " & CoupCellPlace(ws, rowNum, ColOf(cols, "coupRate"))
+            ws.Cells(rowNum, ColOf(cols, "coupRate")).Value = fx
+        End If
+        stepName = "формулы купона " & isin & " " & CoupCellPlace(ws, rowNum, rubCol)
         EnsureCoupFormulas ws, rowNum, sumCol, rubCol, moveCol, ColOf(cols, "coupRate")
+        stepName = "НКД купона " & isin & " " & CoupCellPlace(ws, rowNum, moveCol)
         AddCellNumber ws.Cells(rowNum, moveCol), moved
         wroteCol = sumCol
     Else
         wroteCol = ColOf(cols, "coupOther")
+        stepName = "иные доходы " & isin & " " & CoupCellPlace(ws, rowNum, wroteCol)
         AddCellNumber ws.Cells(rowNum, wroteCol), CDbl(Application.WorksheetFunction.Round(amount * fx, 2))
+        stepName = "расход купона " & isin & " " & CoupCellPlace(ws, rowNum, ColOf(cols, "coupDep"))
         AddCellNumber ws.Cells(rowNum, ColOf(cols, "coupDep")), moved
+        stepName = "дата выплаты " & isin & " " & CoupCellPlace(ws, rowNum, ColOf(cols, "coupDate"))
         AppendCouponDate ws.Cells(rowNum, ColOf(cols, "coupDate")), payDate
     End If
     who = ""
@@ -5981,6 +6005,35 @@ Private Function WriteOneCoupon(ByVal ws As Worksheet, ByVal cols As Object, ByV
     If wroteCol > 0 Then place = place & ", ячейка " & ws.Cells(rowNum, wroteCol).Address(False, False)
     WriteOneCoupon = True
     LogInfo "купон", "лист «" & ws.Name & "», инвестор «" & who & "», " & place & ": ISIN " & isin & ", выплата " & Format$(payDate, "dd.mm.yyyy") & ", счёт " & kind & ", сумма " & NumText(amount)
+    Exit Function
+CoupWriteFail:
+    failNo = Err.Number
+    failText = Err.Description
+    LogInfo "купон", CoupFailText(ws, isin, rowNum, failNo, failText)
+    On Error GoTo 0
+    Err.Raise failNo, , failText
+End Function
+
+Private Function CoupCellPlace(ByVal ws As Worksheet, ByVal rowNum As Long, ByVal col As Long) As String
+    On Error Resume Next
+    If col < 1 Or rowNum < 1 Then
+        CoupCellPlace = "колонка " & CStr(col)
+        Exit Function
+    End If
+    CoupCellPlace = ws.Cells(rowNum, col).Address(False, False)
+End Function
+
+Private Function CoupFailText(ByVal ws As Worksheet, ByVal isin As String, ByVal rowNum As Long, ByVal n As Long, ByVal text As String) As String
+    Dim locked As String
+    Dim filtered As String
+    locked = "?"
+    filtered = "?"
+    On Error Resume Next
+    If Not ws Is Nothing Then
+        If ws.ProtectContents Then locked = "да" Else locked = "нет"
+        If ws.AutoFilterMode Then filtered = "да" Else filtered = "нет"
+    End If
+    CoupFailText = "сбой " & isin & ". " & stepName & ". Лист «" & ws.Name & "», строка " & CStr(rowNum) & ". Защита листа " & locked & ", фильтр " & filtered & ". " & CStr(n) & " " & text
 End Function
 
 Private Sub EnsureCoupFormulas(ByVal ws As Worksheet, ByVal rowNum As Long, ByVal sumCol As Long, ByVal rubCol As Long, ByVal moveCol As Long, ByVal rateCol As Long)
@@ -6049,6 +6102,7 @@ Private Function MoveCouponNkd(ByVal ws As Worksheet, ByVal cols As Object, ByVa
             Else
                 moved = CDbl(Application.WorksheetFunction.Round(src * take / held, 2))
             End If
+            stepName = "перенос НКД строка " & CStr(rowNum) & " " & CoupCellPlace(ws, rowNum, srcCols(k)) & " -> " & CoupCellPlace(ws, rowNum, dstCols(k))
             ws.Cells(rowNum, srcCols(k)).Value = CDbl(Application.WorksheetFunction.Round(src - moved, 2))
             ws.Cells(rowNum, dstCols(k)).Value = CDbl(Application.WorksheetFunction.Round(NumVal(ws.Cells(rowNum, dstCols(k)).Value) + moved, 2))
             If k = 3 Then MoveCouponNkd = MoveCouponNkd + moved
