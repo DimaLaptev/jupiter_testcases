@@ -6233,17 +6233,53 @@ End Sub
 Private Sub AppendPaySum(ByVal cell As Range, ByVal amount As Double)
     Dim f As String
     Dim piece As String
+    Dim target As Range
+    Dim merged As String
+    Dim fmt As String
+    Dim failNo As Long
+    Dim failText As String
     piece = Replace$(Format$(amount, "0.00"), ".", ",")
-    On Error Resume Next
-    f = CStr(cell.FormulaLocal)
-    On Error GoTo 0
-    If Left$(f, 1) = "=" Then
-        cell.FormulaLocal = f & "+" & piece
-    ElseIf Len(Trim$(CStr(cell.Value))) = 0 Or NumVal(cell.Value) = 0 Then
-        cell.FormulaLocal = "=" & piece
-    Else
-        cell.FormulaLocal = "=" & Replace$(Format$(NumVal(cell.Value), "0.00"), ".", ",") & "+" & piece
+    Set target = cell
+    merged = ""
+    f = ""
+    fmt = ""
+    On Error GoTo PayFail
+    If cell.MergeCells Then
+        merged = cell.MergeArea.Address(False, False)
+        stepName = stepName & ", объединение " & merged
+        If cell.MergeArea.Rows.Count = 1 Then
+            cell.MergeArea.UnMerge
+        Else
+            Set target = cell.MergeArea.Cells(1, 1)
+        End If
     End If
+    fmt = CStr(target.NumberFormat)
+    If InStr(1, fmt, "@") > 0 Then
+        target.NumberFormat = "General"
+        fmt = "General"
+    End If
+    If IsError(target.Value) Then
+        target.ClearContents
+        f = ""
+    Else
+        f = CStr(target.FormulaLocal)
+    End If
+    If Left$(f, 1) = "=" Then
+        target.FormulaLocal = f & "+" & piece
+    ElseIf Len(Trim$(f)) = 0 Or NumVal(target.Value) = 0 Then
+        target.FormulaLocal = "=" & piece
+    Else
+        target.FormulaLocal = "=" & Replace$(Format$(NumVal(target.Value), "0.00"), ".", ",") & "+" & piece
+    End If
+    Exit Sub
+PayFail:
+    failNo = Err.Number
+    failText = Err.Description
+    On Error Resume Next
+    target.NumberFormat = "General"
+    If IsError(target.Value) Then target.ClearContents
+    target.Value = NumVal(target.Value) + amount
+    LogInfo "купон", stepName & ". Формула не встала, записано число. Было «" & Left$(f, 150) & "», формат «" & fmt & "», объединение «" & merged & "». " & CStr(failNo) & " " & failText
 End Sub
 
 Private Sub AddCellNumber(ByVal cell As Range, ByVal amount As Double)
