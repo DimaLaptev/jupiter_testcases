@@ -133,6 +133,7 @@ NextCoupSheet:
     GoTo CoupDone
 FailCoup:
     errText = Err.Description
+    If Len(stepName) > 0 Then errText = "шаг «" & stepName & "»: " & errText
     LogStop "сбой макроса на купонах: " & errText
 CoupDone:
     On Error Resume Next
@@ -3474,8 +3475,8 @@ Private Function PurchaseWasPercent(ByVal ws As Worksheet, ByVal cols As Object,
     Dim f As String
     If ColOf(cols, "costNom") > 0 Then
         f = FormulaOf(ws, rowNum, ColOf(cols, "costNom"))
-        If InStr(f, "/100") > 0 Then
-            PurchaseWasPercent = True
+        If Len(f) > 0 Then
+            PurchaseWasPercent = (InStr(f, "/100") > 0)
             Exit Function
         End If
     End If
@@ -5809,6 +5810,11 @@ Private Function ApplyCoupons(ByVal coupWs As Worksheet, ByVal regWs As Workshee
         LogInfo "купон", "лист «" & regWs.Name & "»: нет колонки ФЛ"
         Exit Function
     End If
+    If CLng(map("qty")) = 0 Or CLng(map("cur")) = 0 Or CLng(map("account")) = 0 Then
+        LogInfo "купон", "лист «" & regWs.Name & "»: в файле купонов нет колонки. кол-во " & CStr(map("qty")) & ", валюта " & CStr(map("cur")) & ", счёт " & CStr(map("account"))
+        Exit Function
+    End If
+    stepName = "чтение строк купонов"
     lastRow = coupWs.Cells(coupWs.Rows.Count, CLng(map("isin"))).End(xlUp).Row
     Set grouped = CreateObject("Scripting.Dictionary")
     For r = 2 To lastRow
@@ -5929,6 +5935,7 @@ Private Function WriteOneCoupon(ByVal ws As Worksheet, ByVal cols As Object, ByV
     kind = parts(4)
     qty = NumVal(parts(5))
     amount = NumVal(parts(6))
+    stepName = "запись купона " & isin
     rowNum = FirstIsinRow(ws, cols, isin)
     If rowNum = 0 Then
         LogInfo "купон", "ISIN " & isin & " в регистре нет, выплата " & Format$(payDate, "dd.mm.yyyy") & " не записана"
