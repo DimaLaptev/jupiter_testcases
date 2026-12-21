@@ -1293,7 +1293,7 @@ Private Sub WriteCanonFinTotals(ByVal ws As Worksheet, ByVal cols As Object, ByV
         totalL = ColLetter(finCol) & CStr(totalRow)
         orangeL = ColLetter(finCol) & CStr(orange)
         WriteTotalFormula ws, totalRow, finCol, FinTotalFormula(cols, span, finL, extraBp)
-        WriteTotalFormula ws, orange, finCol, "=ЕСЛИ(" & totalL & "<24000000;0;СУММ(" & span & ")-" & totalL & "+" & finL & ")"
+        WriteTotalFormula ws, orange, finCol, "=ЕСЛИ(" & totalL & "<2400000;0;СУММ(" & span & ")-" & totalL & "+" & finL & ")"
     End If
     If taxCol > 0 And finCol > 0 And rateCol > 0 Then
         totalL = ColLetter(finCol) & CStr(totalRow)
@@ -1345,7 +1345,7 @@ End Function
 
 Private Function FinTotalFormula(ByVal cols As Object, ByVal span As String, ByVal finL As String, ByVal extraRow As Long) As String
     Dim bpCol As Long
-    FinTotalFormula = "=ЕСЛИ((СУММ(" & span & ")+" & finL & ")>24000000;24000000;СУММ(" & span & ")+" & finL & ")"
+    FinTotalFormula = "=ЕСЛИ((СУММ(" & span & ")+" & finL & ")>2400000;2400000;СУММ(" & span & ")+" & finL & ")"
     bpCol = ColOf(cols, "coupExp")
     If bpCol > 0 And extraRow > 0 Then FinTotalFormula = FinTotalFormula & "-" & ColLetter(bpCol) & CStr(extraRow)
 End Function
@@ -1878,7 +1878,7 @@ Private Sub CreateTailBlock(ByVal ws As Worksheet, ByVal totalRow As Long, ByVal
     r2 = totalRow + 2
     r3 = totalRow + 3
     r5 = totalRow + 5
-    WriteTotalFormula ws, r1, 74, "=ЕСЛИ(BV" & CStr(totalRow) & "<24000000;0;СУММ(BV" & CStr(firstData) & ":BV" & CStr(lastData) & ")-BV" & CStr(totalRow) & "+BP" & CStr(totalRow) & ")"
+    WriteTotalFormula ws, r1, 74, "=ЕСЛИ(BV" & CStr(totalRow) & "<2400000;0;СУММ(BV" & CStr(firstData) & ":BV" & CStr(lastData) & ")-BV" & CStr(totalRow) & "+BP" & CStr(totalRow) & ")"
     WriteTotalFormula ws, r1, 82, "=ЕСЛИ(BV" & CStr(r1) & ">0;ОКРУГЛ(BV" & CStr(r1) & "*CC" & CStr(r1) & "%;0);0)"
     ws.Cells(r2, 80).Value = "Удержано"
     ws.Cells(r3, 67).Value = "Итого депозитарные комиссии:"
@@ -1937,7 +1937,7 @@ End Function
 Private Function ClearSheetRow(ByVal ws As Worksheet, ByVal rowNum As Long) As Boolean
     On Error GoTo BadClear
     UnmergeHorizontal ws, rowNum
-    ws.Rows(rowNum).ClearContents
+    ws.Rows(rowNum).Clear
     ClearSheetRow = True
     Exit Function
 BadClear:
@@ -2187,7 +2187,8 @@ Private Function MapRegister(ByVal ws As Worksheet) As Object
     cols("coupDate") = FindCol(ws, headerRow, "дата выплаты купона", "")
     cols("coupRate") = FindCol(ws, headerRow, "курс|купон", "")
     cols("coupCur") = FindCol(ws, headerRow, "валюта выплаты купона", "")
-    cols("coupSum") = FindCol(ws, headerRow, "сумма в валюте|выплат", "")
+    cols("coupSum") = FindCol(ws, headerRow, "сумма в валюте|выплаты купона", "нкд|совершения")
+    If CLng(cols("coupSum")) = 0 Then cols("coupSum") = FindCol(ws, headerRow, "сумма в валюте|выплат", "нкд|совершения")
     cols("coupOther") = FindCol(ws, headerRow, "иные доходы", "")
     cols("coupDep") = FindCol(ws, headerRow, "купонным выплатам", "")
     cols("coupRub") = FindCol(ws, headerRow, "купон|сумма|руб", "нкд|учет|валют")
@@ -4092,7 +4093,7 @@ Private Function CaptureSumStart(ByVal ws As Worksheet, ByVal cols As Object) As
         If r < 1 Then GoTo NextCap
         For c = 1 To 120
             f = FormulaOf(ws, r, c)
-            If InStr(1, f, "24000000", vbTextCompare) > 0 Or InStr(1, f, "СУММ", vbTextCompare) > 0 Or InStr(1, f, "SUM", vbTextCompare) > 0 Then
+            If InStr(1, f, "2400000", vbTextCompare) > 0 Or InStr(1, f, "СУММ", vbTextCompare) > 0 Or InStr(1, f, "SUM", vbTextCompare) > 0 Then
                 startRow = RangeStart(f)
                 If startRow > headerRow Then Exit For
             End If
@@ -4130,7 +4131,7 @@ Private Sub MoveFinFormulaBelow(ByVal ws As Worksheet, ByVal cols As Object, ByV
     lastRow = LastSheetRow(ws)
     If lastRow < lastData + 30 Then lastRow = lastData + 30
     If lastRow > ws.Rows.Count Then lastRow = ws.Rows.Count
-    LogInfo "итог", "поиск формулы 24 000 000 до строки " & CStr(lastRow)
+    LogInfo "итог", "поиск формулы 2 400 000 до строки " & CStr(lastRow)
     For r = lastRow To 2 Step -1
         If Not ThresholdRow(ws, r) Then GoTo NextThreshold
         found = True
@@ -4138,14 +4139,14 @@ Private Sub MoveFinFormulaBelow(ByVal ws As Worksheet, ByVal cols As Object, ByV
         If SheetTotalAt(ws, r + 1) Then anchor = r + 1
         If anchor = 0 And SheetTotalAt(ws, r + 2) Then anchor = r + 2
         If anchor = 0 Then
-            LogInfo "итог", "формула 24 000 000 в строке " & CStr(r) & ", под ней нет «Всего»"
+            LogInfo "итог", "формула 2 400 000 в строке " & CStr(r) & ", под ней нет «Всего»"
             GoTo NextThreshold
         End If
         If r = anchor + 1 Then GoTo NextThreshold
-        LogInfo "итог", "формула 24 000 000 в строке " & CStr(r) & " над «Всего» не переписывается"
+        LogInfo "итог", "формула 2 400 000 в строке " & CStr(r) & " над «Всего» не переписывается"
 NextThreshold:
     Next r
-    If Not found Then LogInfo "итог", "формула 24 000 000 не найдена до строки " & CStr(lastRow)
+    If Not found Then LogInfo "итог", "формула 2 400 000 не найдена до строки " & CStr(lastRow)
 End Sub
 
 Private Function LastSheetRow(ByVal ws As Worksheet) As Long
@@ -4163,7 +4164,7 @@ Private Function LastSheetRow(ByVal ws As Worksheet) As Long
 End Function
 
 Private Sub MoveOneThreshold(ByVal ws As Worksheet, ByVal cols As Object, ByVal src As Long, ByVal totalRow As Long, ByVal lastData As Long)
-    LogInfo "итог", "формула 24 000 000 в строке " & CStr(src) & " над «Всего» " & CStr(totalRow) & " не переписывается"
+    LogInfo "итог", "формула 2 400 000 в строке " & CStr(src) & " над «Всего» " & CStr(totalRow) & " не переписывается"
 End Sub
 
 Private Function ThresholdRow(ByVal ws As Worksheet, ByVal rowNum As Long) As Boolean
@@ -4172,7 +4173,7 @@ Private Function ThresholdRow(ByVal ws As Worksheet, ByVal rowNum As Long) As Bo
     If rowNum < 1 Then Exit Function
     For c = 1 To 120
         f = FormulaText(ws, rowNum, c)
-        If InStr(1, f, "24000000", vbTextCompare) > 0 Then
+        If InStr(1, f, "2400000", vbTextCompare) > 0 Then
             ThresholdRow = True
             Exit Function
         End If
@@ -5923,7 +5924,7 @@ Private Function WriteOneCoupon(ByVal ws As Worksheet, ByVal cols As Object, ByV
     Dim moved As Double
     Dim sumCol As Long
     Dim rubCol As Long
-    Dim moveCol As Long
+    Dim expCol As Long
     Dim wroteCol As Long
     Dim who As String
     Dim place As String
@@ -5969,8 +5970,9 @@ Private Function WriteOneCoupon(ByVal ws As Worksheet, ByVal cols As Object, ByV
     stepName = "перенос НКД " & isin
     moved = MoveCouponNkd(ws, cols, isin, bankDate, qty)
     sumCol = ColOf(cols, "coupSum")
-    rubCol = sumCol + 1
-    moveCol = sumCol + 3
+    rubCol = ColOf(cols, "coupRub")
+    If rubCol = 0 Then rubCol = sumCol + 1
+    expCol = ColOf(cols, "coupExp")
     If kind = "306" Then
         stepName = "дата выплаты " & isin & " " & CoupCellPlace(ws, rowNum, ColOf(cols, "coupDate"))
         AppendCouponDate ws.Cells(rowNum, ColOf(cols, "coupDate")), payDate
@@ -5984,10 +5986,14 @@ Private Function WriteOneCoupon(ByVal ws As Worksheet, ByVal cols As Object, ByV
             stepName = "курс купона " & isin & " " & CoupCellPlace(ws, rowNum, ColOf(cols, "coupRate"))
             ws.Cells(rowNum, ColOf(cols, "coupRate")).Value = fx
         End If
+        If expCol > 0 Then
+            stepName = "расход 201 купона " & isin & " " & CoupCellPlace(ws, rowNum, expCol)
+            AddCellNumber ws.Cells(rowNum, expCol), moved
+        Else
+            LogInfo "купон", "ISIN " & isin & ": нет колонки «Расходы на приобретение (код 201)», НКД " & NumText(moved) & " не записан"
+        End If
         stepName = "формулы купона " & isin & " " & CoupCellPlace(ws, rowNum, rubCol)
-        EnsureCoupFormulas ws, rowNum, sumCol, rubCol, moveCol, ColOf(cols, "coupRate")
-        stepName = "НКД купона " & isin & " " & CoupCellPlace(ws, rowNum, moveCol)
-        AddCellNumber ws.Cells(rowNum, moveCol), moved
+        EnsureCoupFormulas ws, rowNum, sumCol, rubCol, ColOf(cols, "coupNkdRub"), expCol, ColOf(cols, "coupRate")
         wroteCol = sumCol
     Else
         wroteCol = ColOf(cols, "coupOther")
@@ -6004,7 +6010,7 @@ Private Function WriteOneCoupon(ByVal ws As Worksheet, ByVal cols As Object, ByV
     place = "строка " & CStr(rowNum)
     If wroteCol > 0 Then place = place & ", ячейка " & ws.Cells(rowNum, wroteCol).Address(False, False)
     WriteOneCoupon = True
-    LogInfo "купон", "лист «" & ws.Name & "», инвестор «" & who & "», " & place & ": ISIN " & isin & ", выплата " & Format$(payDate, "dd.mm.yyyy") & ", счёт " & kind & ", сумма " & NumText(amount)
+    LogInfo "купон", "лист «" & ws.Name & "», инвестор «" & who & "», " & place & ": ISIN " & isin & ", выплата " & Format$(payDate, "dd.mm.yyyy") & ", счёт " & kind & ", сумма " & NumText(amount) & IIf(kind = "306", ", расход 201 " & NumText(moved), "")
     Exit Function
 CoupWriteFail:
     failNo = Err.Number
@@ -6036,22 +6042,25 @@ Private Function CoupFailText(ByVal ws As Worksheet, ByVal isin As String, ByVal
     CoupFailText = "сбой " & isin & ". " & stepName & ". Лист «" & ws.Name & "», строка " & CStr(rowNum) & ". Защита листа " & locked & ", фильтр " & filtered & ". " & CStr(n) & " " & text
 End Function
 
-Private Sub EnsureCoupFormulas(ByVal ws As Worksheet, ByVal rowNum As Long, ByVal sumCol As Long, ByVal rubCol As Long, ByVal moveCol As Long, ByVal rateCol As Long)
+Private Sub EnsureCoupFormulas(ByVal ws As Worksheet, ByVal rowNum As Long, ByVal sumCol As Long, ByVal rubCol As Long, ByVal boCol As Long, ByVal expCol As Long, ByVal rateCol As Long)
     Dim rubL As String
     Dim sumL As String
     Dim rateL As String
-    Dim moveL As String
+    Dim expL As String
+    Dim boFormula As String
     If rubCol < 1 Or rateCol < 1 Then Exit Sub
+    If boCol < 1 Then boCol = rubCol + 1
     sumL = ColLetter(sumCol) & CStr(rowNum)
     rateL = ColLetter(rateCol) & CStr(rowNum)
     rubL = ColLetter(rubCol) & CStr(rowNum)
-    moveL = ColLetter(moveCol) & CStr(rowNum)
     If Left$(CStr(ws.Cells(rowNum, rubCol).Formula), 1) <> "=" Then
         RepoFormula ws, rowNum, rubCol, "=" & sumL & "*" & rateL
     End If
-    If moveCol > rubCol Then
-        If Left$(CStr(ws.Cells(rowNum, rubCol + 1).Formula), 1) <> "=" Then
-            RepoFormula ws, rowNum, rubCol + 1, "=ЕСЛИ(" & rubL & "=0;0;" & rubL & "-" & moveL & ")"
+    If expCol > 0 And expCol <> boCol Then
+        expL = ColLetter(expCol) & CStr(rowNum)
+        boFormula = CStr(ws.Cells(rowNum, boCol).Formula)
+        If Left$(boFormula, 1) <> "=" Or InStr(1, boFormula, expL, vbTextCompare) = 0 Then
+            RepoFormula ws, rowNum, boCol, "=ЕСЛИ(" & rubL & "=0;0;" & rubL & "-" & expL & ")"
         End If
     End If
 End Sub
