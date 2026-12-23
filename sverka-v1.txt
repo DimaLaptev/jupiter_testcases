@@ -30,18 +30,32 @@ Public Sub Запуск()
 
     stepName = "запуск"
     PrepareBook
+    ThisWorkbook.Worksheets(START_SHEET).Range("A8").Value = ""
     regPath = PickFile("Обычный налоговый регистр")
     If Len(regPath) = 0 Then
         LogStop "отмена выбора файла: регистр. Выписка не менялась."
+        ShowFinishNotice
         Exit Sub
     End If
     repoPath = PickFile("Регистр РЕПО")
     folder = PickFolder("Папка выписок")
     If Len(folder) = 0 Then
         LogStop "отмена выбора папки: выписки. Регистр не менялся."
+        ShowFinishNotice
         Exit Sub
     End If
     ЗапускПоПутям regPath, repoPath, folder, DepoOn()
+    ShowFinishNotice
+End Sub
+
+Private Sub ShowFinishNotice()
+    Dim statusText As String
+    statusText = Trim$(CStr(ThisWorkbook.Worksheets(START_SHEET).Range("A8").Value))
+    If Left$(statusText, 6) = "Готово" Then
+        MsgBox "Работа макроса завершена. Подробности на листах «Лог» и «Расхождения».", vbInformation, "Макрос 2"
+    Else
+        MsgBox "Работа макроса остановлена. Подробности на листе «Лог».", vbExclamation, "Макрос 2"
+    End If
 End Sub
 
 Public Sub ЗапускПоПутям(ByVal regPath As String, ByVal repoPath As String, ByVal folder As String, ByVal depo As Boolean)
