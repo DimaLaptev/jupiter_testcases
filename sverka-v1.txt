@@ -389,7 +389,7 @@ Private Sub CompareSet(ByVal client As String, ByVal kind As String, ByVal kindR
                 rowText = rowText & LineField(CStr(packed), 2)
                 fileText = LineField(CStr(packed), 3)
                 PaintPacked packsByName, painted, CStr(packed), KindColor(kind), paintDebit, paintCredit
-                If writeSold Then WriteSold packsByName, CStr(packed), sold
+                If writeSold Then PutSoldAmount packsByName, CStr(packed), sold
             Next packed
             stmtAmt = Round(stmtAmt, 2)
             diff = Round(stmtAmt - regAmt, 2)
@@ -2150,7 +2150,7 @@ Private Function SoldColumn(ByVal ws As Worksheet, ByVal headerRow As Long) As L
     SoldColumn = lastHeader + 1
 End Function
 
-Private Sub WriteSold(ByVal packsByName As Object, ByVal packed As String, ByVal sold As Double)
+Private Sub PutSoldAmount(ByVal packsByName As Object, ByVal packed As String, ByVal sold As Double)
     Dim pack As Object
     Dim fileName As String
     Dim rowNum As Long
