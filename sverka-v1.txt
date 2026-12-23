@@ -1,8 +1,10 @@
 ﻿Option Explicit
 
-' Макрос 2. Сверка жёлтых строк обычного регистра с выпиской.
+' Макрос 2. Сверка строк обычного регистра с выпиской.
+' Строка входит, если она жёлтая или если на ней есть продажа.
 ' Номер сделки читается из «Назначения платежа» после «Сделка №».
-' Строки выписки не переставляются. «Номер карты», «Родительский документ» и «УИП» не заполняются.
+' Покрашенные строки поднимаются вверх: сделки, РЕПО, купон, депозитарий.
+' «Номер карты», «Родительский документ» и «УИП» не заполняются.
 ' Отчёт брокера, курсы и файл купонов не открываются. Регистр РЕПО открывается для серой покраски.
 
 Private Const LOG_SHEET As String = "Лог"
@@ -10,7 +12,8 @@ Private Const START_SHEET As String = "Запуск"
 Private Const DIFF_SHEET As String = "Расхождения"
 Private Const DEPO_CELL As String = "B6"
 Private Const YEAR_CELL As String = "B7"
-Private Const VERSION_TEXT As String = "Версия 2 от 2026-12-10"
+Private Const VERSION_TEXT As String = "Версия 3 от 2026-12-23"
+Private Const SOLD_HEADER As String = "Продано"
 Private Const REPO_COLOR As Long = 12566463
 
 Private stepName As String
@@ -177,7 +180,7 @@ Private Sub ReconcileSheet(ByVal ws As Worksheet, ByVal files As Collection, ByV
     stepName = "жёлтые строки " & ws.Name
     CollectRows ws, cols, buyCost, buyNkd, buyComm, buySold, saleAmt, saleNkd, saleComm, yellowBuy, yellowSale, allBuy, allSale, currencies, bag
     If yellowBuy.Count = 0 And yellowSale.Count = 0 Then
-        LogInfo "клиент", client & ": жёлтых строк с номером сделки нет"
+        LogInfo "клиент", client & ": строк с продажей и номером сделки нет"
     End If
     If currencies.Count = 0 Then
         DictAdd currencies, "RUR", 0
@@ -227,7 +230,8 @@ NextFile:
     expected = yellowBuy.Count + yellowSale.Count
     WriteTotal client, "Итог дебета покрашенных", paintDebit
     WriteTotal client, "Итог кредита покрашенных", paintCredit
-    WriteTotal client, "Номеров на жёлтых строках", expected
+    WriteTotal client, "Номеров покупки и продажи", expected
+    ArrangeStatements client, packsByName
     WriteTotal client, "Найденных строк покупки и продажи", foundLines
     LogInfo "счётчик", client & ": номеров " & CStr(expected) & ", найдено строк покупки и продажи " & CStr(foundLines)
     If expected <> foundLines Then LogStop client & ": счётчик не сошёлся, номеров " & CStr(expected) & ", строк " & CStr(foundLines)
@@ -258,6 +262,10 @@ Private Sub CollectRows(ByVal ws As Worksheet, ByVal cols As Object, ByVal buyCo
     Dim buyOrder As Collection
     Dim saleOrder As Collection
     Dim coupons As Collection
+    Dim buysWithSale As Object
+    Dim rowHasSale As Boolean
+    Dim saleQty As Double
+    Dim buyKey As Variant
 
     Set buyDate = bag("buyDate")
     Set buyName = bag("buyName")
@@ -269,6 +277,7 @@ Private Sub CollectRows(ByVal ws As Worksheet, ByVal cols As Object, ByVal buyCo
     Set buyOrder = bag("buyOrder")
     Set saleOrder = bag("saleOrder")
     Set coupons = bag("coupons")
+    Set buysWithSale = CreateObject("Scripting.Dictionary")
     lastRow = LastDataRow(ws, cols)
     fullCol = CLng(cols("commBuy"))
     shareCol = CLng(cols("commBuy2"))
@@ -284,10 +293,12 @@ Private Sub CollectRows(ByVal ws As Worksheet, ByVal cols As Object, ByVal buyCo
         End If
         If Len(isin) > 0 Then carryIsin = isin
         rowName = carryName
-        RememberCoupon ws, cols, r, carryIsin, coupons
         dealBuy = IdText(CellByKey(ws, cols, r, "dealBuy"))
         saleNo = IdText(CellByKey(ws, cols, r, "saleNo"))
         yellow = IsYellow(ws.Cells(r, 1))
+        saleQty = 0
+        If CLng(cols("saleQty")) > 0 Then saleQty = NumVal(CellByKey(ws, cols, r, "saleQty"))
+        rowHasSale = (Len(saleNo) > 0 Or saleQty > 0)
         If Len(dealBuy) = 0 And Len(saleNo) = 0 Then GoTo NextRow
         cur = CurKey(CellByKey(ws, cols, r, "curSettle"))
         If Len(cur) = 0 Then
@@ -308,8 +319,8 @@ Private Sub CollectRows(ByVal ws As Worksheet, ByVal cols As Object, ByVal buyCo
                 DictMax buyComm, dealBuy, NumVal(ws.Cells(r, fullCol).Value)
             End If
             RememberGroup buyDate, buyName, buyOrder, dealBuy, DateKey(CellByKey(ws, cols, r, "datePay")), rowName
-            If yellow Then
-                DictAdd yellowBuy, dealBuy, 1
+            If rowHasSale Then DictAdd buysWithSale, dealBuy, 1
+            If yellow Or rowHasSale Then
                 DictAdd buySold, dealBuy, NumVal(CellByKey(ws, cols, r, "costRub"))
             End If
         End If
@@ -319,7 +330,7 @@ Private Sub CollectRows(ByVal ws As Worksheet, ByVal cols As Object, ByVal buyCo
             DictAdd saleNkdAll, saleNo, SaleNkdOf(ws, cols, r)
             DictAdd saleCommAll, saleNo, NumVal(CellByKey(ws, cols, r, "saleComm"))
             RememberGroup saleDate, saleName, saleOrder, saleNo, DateKey(CellByKey(ws, cols, r, "saleCash")), rowName
-            If yellow Then
+            If yellow Or rowHasSale Then
                 DictAdd yellowSale, saleNo, 1
                 DictAdd saleAmt, saleNo, NumVal(CellByKey(ws, cols, r, "saleAmt2"))
                 DictAdd saleNkd, saleNo, SaleNkdOf(ws, cols, r)
@@ -328,6 +339,9 @@ Private Sub CollectRows(ByVal ws As Worksheet, ByVal cols As Object, ByVal buyCo
         End If
 NextRow:
     Next r
+    For Each buyKey In allBuy.Keys
+        If buysWithSale.Exists(CStr(buyKey)) Then DictAdd yellowBuy, CStr(buyKey), 1
+    Next buyKey
 End Sub
 
 Private Function SaleNkdOf(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As Long) As Double
@@ -375,6 +389,7 @@ Private Sub CompareSet(ByVal client As String, ByVal kind As String, ByVal kindR
                 rowText = rowText & LineField(CStr(packed), 2)
                 fileText = LineField(CStr(packed), 3)
                 PaintPacked packsByName, painted, CStr(packed), KindColor(kind), paintDebit, paintCredit
+                If writeSold Then WriteSold packsByName, CStr(packed), sold
             Next packed
             stmtAmt = Round(stmtAmt, 2)
             diff = Round(stmtAmt - regAmt, 2)
@@ -442,6 +457,7 @@ Private Function LoadStatement(ByVal path As String) As Object
             pack("creditCol") = creditCol
             pack("currency") = StatementCurrency(ws)
             pack("dateCol") = FindPayDateCol(ws, headerRow)
+            pack("soldCol") = SoldColumn(ws, headerRow)
             pack("headerText") = HeaderBlob(ws)
             pack("purposeSample") = PurposeSample(ws, headerRow, purposeCol)
             If best Is Nothing Then
@@ -620,6 +636,7 @@ Private Function MapRegister(ByVal ws As Worksheet) As Object
     cols("header") = headerRow
     cols("dealBuy") = FindCol(ws, headerRow, "номер|сделк|приобрет", "реализац|погаш")
     cols("saleNo") = FindCol(ws, headerRow, "номер|сделк|реализац", "")
+    cols("saleQty") = FindCol(ws, headerRow, "количество|реализац", "приобрет")
     cols("costRub") = FindColNth(ws, headerRow, "стоимость|приобрет|руб", "купон", 1)
     cols("nkd3") = FindColNth(ws, headerRow, "нкд уплачен", "", 3)
     If CLng(cols("nkd3")) = 0 Then cols("nkd3") = FindColNth(ws, headerRow, "нкд уплачен", "", 2)
@@ -854,6 +871,9 @@ Private Sub PrepareBook()
     End If
     If ws.Range("A2").Value = "Кнопка «Запуск» спрашивает регистр и папку выписок." Then
         ws.Range("A2").Value = "Кнопка «Запуск» спрашивает обычный регистр, регистр РЕПО и папку выписок."
+    End If
+    If ws.Range("A1").Value = "Сверка жёлтых строк налогового регистра с выпиской." Then
+        ws.Range("A1").Value = "Сверка строк налогового регистра с выпиской: жёлтые строки и строки с продажей."
     End If
     ws.Range("A7").Value = "Год купонов и депозитария"
     If Len(Trim$(CStr(ws.Range("A6").Value))) = 0 Then ws.Range("A6").Value = "Депозитарная комиссия"
@@ -1443,6 +1463,7 @@ Private Sub MatchWithoutNumber(ByVal client As String, ByVal allLines As Collect
         For i = 1 To order.Count
             candidate = CStr(order(i))
             If linesByKey.Exists(kind & "|" & candidate) Then GoTo NextCandidate
+            If Not FamilyYellow(kind, candidate, yellowBuy, yellowSale) Then GoTo NextCandidate
             If CStr(dates(candidate)) <> payKey Then GoTo NextCandidate
             If Not NameInPurpose(CStr(names(candidate)), purpose) Then GoTo NextCandidate
             regAmt = GroupAmount(kind, candidate, yellowBuy, yellowSale, buyCost, buyNkd, buyComm, saleAmt, saleNkd, saleComm, bag)
@@ -1683,37 +1704,23 @@ End Function
 
 Private Sub PaintCoupons(ByVal client As String, ByVal allLines As Collection, ByVal coupons As Collection, ByVal packsByName As Object, ByVal painted As Object, ByVal y1 As Long, ByVal y2 As Long, ByRef paintDebit As Double, ByRef paintCredit As Double)
     Dim packed As Variant
-    Dim used As Object
-    Dim i As Long
-    Dim parts() As String
     Dim purpose As String
     Dim payKey As String
-    Dim isin As String
     Dim amount As Double
     Dim paintedN As Long
-    If coupons Is Nothing Then Exit Sub
-    Set used = CreateObject("Scripting.Dictionary")
     For Each packed In allLines
         If LineField(CStr(packed), 0) <> "coupon" Then GoTo NextCoupon
         purpose = LinePurpose(packsByName, CStr(packed))
         payKey = FirstDateKey(purpose)
-        isin = IsinInText(purpose)
-        If Len(payKey) = 0 Or Len(isin) = 0 Then GoTo NextCoupon
-        If Not YearAllows(y1, y2, payKey) Then GoTo NextCoupon
         amount = SideAmount("coupon", CDbl(LineField(CStr(packed), 4)), CDbl(LineField(CStr(packed), 5)))
-        For i = 1 To coupons.Count
-            If used.Exists(CStr(i)) Then GoTo NextReg
-            parts = Split(CStr(coupons(i)), vbTab)
-            If UBound(parts) < 2 Then GoTo NextReg
-            If StrComp(parts(0), isin, vbTextCompare) <> 0 Then GoTo NextReg
-            If parts(1) <> payKey Then GoTo NextReg
-            If Abs(Round(CDbl(NzNum(parts(2))) - amount, 2)) >= 0.01 Then GoTo NextReg
-            used.Add CStr(i), 1
+        If Len(payKey) = 0 Then
+            PaintPacked packsByName, painted, CStr(packed), KindColor("coupon"), paintDebit, paintCredit
+            WriteDiff client, LineField(CStr(packed), 3), LineField(CStr(packed), 2), "купон", "", amount, 0, 0, 0, False, "нет даты"
+            paintedN = paintedN + 1
+        ElseIf YearAllows(y1, y2, payKey) Then
             PaintPacked packsByName, painted, CStr(packed), KindColor("coupon"), paintDebit, paintCredit
             paintedN = paintedN + 1
-            Exit For
-NextReg:
-        Next i
+        End If
 NextCoupon:
     Next packed
     If paintedN > 0 Then LogInfo "купон", client & ": покрашено " & CStr(paintedN)
@@ -1785,6 +1792,8 @@ Private Sub PaintPacked(ByVal packsByName As Object, ByVal painted As Object, By
     credit = CDbl(NzNum(LineField(packed, 5)))
     paintDebit = paintDebit + debit
     paintCredit = paintCredit + credit
+    AddPackSum pack, "deb", color, debit
+    AddPackSum pack, "cred", color, credit
     MarkSave pack("wb")
     Exit Sub
 BadPaint:
@@ -2124,3 +2133,243 @@ Private Function DictSum(ByVal dict As Object, ByVal key As String) As Double
     If Len(key) = 0 Then Exit Function
     If dict.Exists(key) Then DictSum = CDbl(dict(key))
 End Function
+
+Private Function SoldColumn(ByVal ws As Worksheet, ByVal headerRow As Long) As Long
+    Dim c As Long
+    Dim lastHeader As Long
+    Dim text As String
+    For c = 1 To 40
+        text = Squash(CellMergeText(ws.Cells(headerRow, c)))
+        If text = Squash(SOLD_HEADER) Then
+            SoldColumn = c
+            Exit Function
+        End If
+        If Len(text) > 0 Then lastHeader = c
+    Next c
+    If lastHeader < 1 Then Exit Function
+    SoldColumn = lastHeader + 1
+End Function
+
+Private Sub WriteSold(ByVal packsByName As Object, ByVal packed As String, ByVal sold As Double)
+    Dim pack As Object
+    Dim fileName As String
+    Dim rowNum As Long
+    Dim col As Long
+    fileName = LineField(packed, 3)
+    If Not packsByName.Exists(fileName) Then Exit Sub
+    Set pack = packsByName(fileName)
+    col = CLng(pack("soldCol"))
+    If col < 1 Then Exit Sub
+    rowNum = CLng(LineField(packed, 2))
+    If Len(Trim$(CStr(pack("ws").Cells(CLng(pack("header")), col).Value))) = 0 Then
+        pack("ws").Cells(CLng(pack("header")), col).Value = SOLD_HEADER
+    End If
+    pack("ws").Cells(rowNum, col).NumberFormat = "#,##0.00"
+    pack("ws").Cells(rowNum, col).Value = sold
+    MarkSave pack("wb")
+End Sub
+
+Private Sub AddPackSum(ByVal pack As Object, ByVal prefix As String, ByVal color As Long, ByVal amount As Double)
+    Dim key As String
+    key = prefix & "|" & CStr(color)
+    If pack.Exists(key) Then
+        pack(key) = CDbl(pack(key)) + amount
+    Else
+        pack.Add key, amount
+    End If
+End Sub
+
+Private Function PackSum(ByVal pack As Object, ByVal prefix As String, ByVal color As Long) As Double
+    Dim key As String
+    key = prefix & "|" & CStr(color)
+    If pack.Exists(key) Then PackSum = CDbl(pack(key))
+End Function
+
+Private Sub ArrangeStatements(ByVal client As String, ByVal packsByName As Object)
+    Dim key As Variant
+    Dim pack As Object
+    If packsByName Is Nothing Then Exit Sub
+    For Each key In packsByName.Keys
+        Set pack = packsByName(key)
+        ArrangeOne client, pack
+    Next key
+End Sub
+
+Private Sub ArrangeOne(ByVal client As String, ByVal pack As Object)
+    Dim ws As Worksheet
+    Dim headerRow As Long
+    Dim firstRow As Long
+    Dim lastRow As Long
+    Dim lastCol As Long
+    Dim soldCol As Long
+    Dim keyCol As Long
+    Dim rowCol As Long
+    Dim r As Long
+    Dim color As Long
+    Dim rowMap As Object
+    Dim oldRow As Long
+
+    Set ws = pack("ws")
+    headerRow = CLng(pack("header"))
+    firstRow = headerRow + 1
+    lastRow = StatementDataLast(ws, pack)
+    If lastRow < firstRow Then Exit Sub
+    soldCol = CLng(pack("soldCol"))
+    If soldCol > 0 And Len(Trim$(CStr(ws.Cells(headerRow, soldCol).Value))) = 0 Then
+        ws.Cells(headerRow, soldCol).Value = SOLD_HEADER
+    End If
+    lastCol = soldCol
+    If lastCol < CLng(pack("purposeCol")) Then lastCol = CLng(pack("purposeCol"))
+    keyCol = lastCol + 1
+    rowCol = lastCol + 2
+    ClearOldTotals ws, pack
+    Set rowMap = CreateObject("Scripting.Dictionary")
+    For r = firstRow To lastRow
+        color = 0
+        On Error Resume Next
+        color = ws.Cells(r, 1).Interior.Color
+        On Error GoTo 0
+        ws.Cells(r, keyCol).Value = GroupRank(color) * 100000 + r
+        ws.Cells(r, rowCol).Value = r
+    Next r
+    ws.Sort.SortFields.Clear
+    ws.Sort.SortFields.Add Key:=ws.Range(ws.Cells(firstRow, keyCol), ws.Cells(lastRow, keyCol)), SortOn:=xlSortOnValues, Order:=xlAscending, DataOption:=xlSortNormal
+    With ws.Sort
+        .SetRange ws.Range(ws.Cells(firstRow, 1), ws.Cells(lastRow, rowCol))
+        .Header = xlNo
+        .MatchCase = False
+        .Orientation = xlTopToBottom
+        .Apply
+    End With
+    For r = firstRow To lastRow
+        oldRow = CLng(NumVal(ws.Cells(r, rowCol).Value))
+        If oldRow > 0 Then rowMap(CStr(oldRow)) = r
+    Next r
+    ws.Range(ws.Cells(firstRow, keyCol), ws.Cells(lastRow, rowCol)).ClearContents
+    RemapDiffRows client, CStr(pack("name")), rowMap
+    WriteColorTotals ws, pack
+    MarkSave pack("wb")
+End Sub
+
+Private Function StatementDataLast(ByVal ws As Worksheet, ByVal pack As Object) As Long
+    Dim r As Long
+    Dim lastScan As Long
+    Dim text As String
+    Dim purpose As String
+    lastScan = ws.Cells(ws.Rows.Count, CLng(pack("purposeCol"))).End(xlUp).Row
+    If ws.Cells(ws.Rows.Count, 1).End(xlUp).Row > lastScan Then lastScan = ws.Cells(ws.Rows.Count, 1).End(xlUp).Row
+    For r = CLng(pack("header")) + 1 To lastScan + 5
+        text = Squash(CStr(ws.Cells(r, 1).Value) & " " & CStr(ws.Cells(r, 2).Value))
+        If InStr(text, "итого по оборот") > 0 Or InStr(text, "исходящий остаток") > 0 Then
+            StatementDataLast = r - 1
+            Exit Function
+        End If
+        purpose = Trim$(CellMergeText(ws.Cells(r, CLng(pack("purposeCol")))))
+        If Len(purpose) > 0 Then StatementDataLast = r
+    Next r
+End Function
+
+Private Function GroupRank(ByVal color As Long) As Long
+    If color = RGB(189, 215, 238) Then
+        GroupRank = 1
+    ElseIf color = REPO_COLOR Then
+        GroupRank = 2
+    ElseIf color = RGB(198, 224, 180) Then
+        GroupRank = 3
+    ElseIf color = RGB(248, 203, 173) Then
+        GroupRank = 4
+    Else
+        GroupRank = 5
+    End If
+End Function
+
+Private Sub ClearOldTotals(ByVal ws As Worksheet, ByVal pack As Object)
+    Dim r As Long
+    Dim lastRow As Long
+    Dim text As String
+    lastRow = ws.Cells(ws.Rows.Count, CLng(pack("purposeCol"))).End(xlUp).Row
+    If ws.Cells(ws.Rows.Count, 1).End(xlUp).Row > lastRow Then lastRow = ws.Cells(ws.Rows.Count, 1).End(xlUp).Row
+    For r = lastRow To CLng(pack("header")) + 1 Step -1
+        text = Squash(CellMergeText(ws.Cells(r, CLng(pack("purposeCol")))))
+        If Left$(text, 11) = "сумма строк" Then
+            ws.Rows(r).Clear
+        End If
+    Next r
+End Sub
+
+Private Sub WriteColorTotals(ByVal ws As Worksheet, ByVal pack As Object)
+    Dim r As Long
+    Dim debitCol As Long
+    Dim creditCol As Long
+    Dim purposeCol As Long
+    r = OutgoingRow(ws, pack)
+    If r < 1 Then r = StatementDataLast(ws, pack)
+    r = r + 2
+    debitCol = CLng(pack("debitCol"))
+    creditCol = CLng(pack("creditCol"))
+    purposeCol = CLng(pack("purposeCol"))
+    WriteOneTotal ws, r, debitCol, creditCol, purposeCol, RGB(189, 215, 238), "сделки", pack
+    WriteOneTotal ws, r, debitCol, creditCol, purposeCol, REPO_COLOR, "РЕПО", pack
+    WriteOneTotal ws, r, debitCol, creditCol, purposeCol, RGB(198, 224, 180), "купон", pack
+    WriteOneTotal ws, r, debitCol, creditCol, purposeCol, RGB(248, 203, 173), "депозитарий", pack
+End Sub
+
+Private Sub WriteOneTotal(ByVal ws As Worksheet, ByRef r As Long, ByVal debitCol As Long, ByVal creditCol As Long, ByVal purposeCol As Long, ByVal color As Long, ByVal title As String, ByVal pack As Object)
+    Dim debit As Double
+    Dim credit As Double
+    debit = PackSum(pack, "deb", color)
+    credit = PackSum(pack, "cred", color)
+    If Abs(debit) < 0.0001 And Abs(credit) < 0.0001 And Not PackHasColor(pack, color) Then Exit Sub
+    ws.Cells(r, debitCol).Interior.Color = color
+    ws.Cells(r, creditCol).Interior.Color = color
+    ws.Cells(r, debitCol).NumberFormat = "#,##0.00"
+    ws.Cells(r, creditCol).NumberFormat = "#,##0.00"
+    ws.Cells(r, debitCol).Value = debit
+    ws.Cells(r, creditCol).Value = credit
+    ws.Cells(r, purposeCol).Value = "сумма строк: " & title
+    r = r + 1
+End Sub
+
+Private Function PackHasColor(ByVal pack As Object, ByVal color As Long) As Boolean
+    PackHasColor = pack.Exists("deb|" & CStr(color)) Or pack.Exists("cred|" & CStr(color))
+End Function
+
+Private Function OutgoingRow(ByVal ws As Worksheet, ByVal pack As Object) As Long
+    Dim r As Long
+    Dim lastScan As Long
+    Dim text As String
+    lastScan = ws.UsedRange.Row + ws.UsedRange.Rows.Count
+    For r = CLng(pack("header")) + 1 To lastScan
+        text = Squash(CStr(ws.Cells(r, 1).Value) & " " & CStr(ws.Cells(r, 2).Value))
+        If InStr(text, "исходящий остаток") > 0 Then
+            OutgoingRow = r
+            Exit Function
+        End If
+    Next r
+End Function
+
+Private Sub RemapDiffRows(ByVal client As String, ByVal fileName As String, ByVal rowMap As Object)
+    Dim ws As Worksheet
+    Dim r As Long
+    Dim lastRow As Long
+    Dim parts() As String
+    Dim i As Long
+    Dim piece As String
+    Dim mapped As String
+    Set ws = ThisWorkbook.Worksheets(DIFF_SHEET)
+    lastRow = ws.Cells(ws.Rows.Count, 1).End(xlUp).Row
+    For r = 2 To lastRow
+        If StrComp(CStr(ws.Cells(r, 1).Value), client, vbTextCompare) <> 0 Then GoTo NextDiff
+        If StrComp(CStr(ws.Cells(r, 2).Value), fileName, vbTextCompare) <> 0 Then GoTo NextDiff
+        parts = Split(CStr(ws.Cells(r, 3).Value), ",")
+        mapped = ""
+        For i = LBound(parts) To UBound(parts)
+            piece = Trim$(parts(i))
+            If rowMap.Exists(piece) Then piece = CStr(rowMap(piece))
+            If Len(mapped) > 0 Then mapped = mapped & ","
+            mapped = mapped & piece
+        Next i
+        ws.Cells(r, 3).Value = mapped
+NextDiff:
+    Next r
+End Sub
