@@ -7,8 +7,8 @@ from __future__ import annotations
 import argparse
 import sys
 
-from .processor import ExcelRmspProcessor
-from .rmsp_client import RmspClient
+from processor import ExcelRmspProcessor
+from rmsp_client import RmspClient
 
 
 def build_parser() -> argparse.ArgumentParser:

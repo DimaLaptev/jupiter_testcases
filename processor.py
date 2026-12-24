@@ -8,9 +8,9 @@ from datetime import date, datetime
 
 import pandas as pd
 
-from .excel_io import REQUIRED_COLUMNS, cell_to_inn, load_excel, save_excel
-from .models import SearchResult
-from .rmsp_client import RmspClient
+from excel_io import REQUIRED_COLUMNS, cell_to_inn, load_excel, save_excel
+from models import SearchResult
+from rmsp_client import RmspClient
 
 INPUT_COLUMNS = {
     "inn": "ИНН",

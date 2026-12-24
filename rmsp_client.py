@@ -10,7 +10,7 @@ from typing import Iterable
 
 import requests
 
-from .models import CATEGORY_BY_CODE, SearchResult
+from models import CATEGORY_BY_CODE, SearchResult
 
 SEARCH_URL = "https://rmsp.nalog.ru/search-proc.json"
 SEARCH_PAGE_URL = "https://rmsp.nalog.ru/search.html"
