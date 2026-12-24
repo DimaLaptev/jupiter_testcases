@@ -542,6 +542,8 @@ Private Function TransferDeals(ByVal brokerWs As Worksheet, ByVal regWs As Works
     EnsureTradeAmounts regWs, cols
     stepName = "строка Всего"
     ExpandTotals regWs, cols
+    stepName = "формат количества"
+    FixQtyFormats regWs, cols
     stepName = "сверка сумм"
     CheckRunSums regWs, cols
     TransferDeals = wrote
@@ -1156,7 +1158,7 @@ Private Sub ApplyRowFormats(ByVal ws As Worksheet, ByVal cols As Object, ByVal r
             If Not IsNumeric(v) Then GoTo NextFmt
         End If
         If InStr(text, "количеств") > 0 Then
-            ws.Cells(rowNum, c).NumberFormat = "#,##0.00"
+            SetQtyFormat ws.Cells(rowNum, c)
             GoTo NextFmt
         End If
         If InStr(text, "валюта") > 0 Then
@@ -3884,7 +3886,7 @@ Private Sub FixQtyFormats(ByVal ws As Worksheet, ByVal cols As Object)
             On Error GoTo 0
             If IsEmpty(v) Then GoTo NextQtyRow
             If VarType(v) = vbString Then GoTo NextQtyRow
-            If IsNumeric(v) Then ws.Cells(r, col).NumberFormat = "#,##0.00"
+            If IsNumeric(v) Then SetQtyFormat ws.Cells(r, col)
 NextQtyRow:
         Next r
 NextQtyKey:
@@ -3898,7 +3900,35 @@ Private Sub PutNum(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As 
     If Not cols.Exists(key) Then Exit Sub
     col = CLng(cols(key))
     If col = 0 Then Exit Sub
-    ws.Cells(rowNum, col).NumberFormat = "#,##0.00"
+    SetQtyFormat ws.Cells(rowNum, col)
+End Sub
+
+Private Sub SetQtyFormat(ByVal cell As Range)
+    Dim sep As String
+    On Error Resume Next
+    sep = CStr(Application.DecimalSeparator)
+    If sep = "," Then
+        cell.NumberFormatLocal = "# ##0,00"
+        If Err.Number = 0 Then
+            On Error GoTo 0
+            Exit Sub
+        End If
+        Err.Clear
+    End If
+    cell.NumberFormat = "#,##0.00"
+    If Err.Number = 0 Then
+        On Error GoTo 0
+        Exit Sub
+    End If
+    Err.Clear
+    cell.NumberFormatLocal = "0,00"
+    If Err.Number = 0 Then
+        On Error GoTo 0
+        Exit Sub
+    End If
+    Err.Clear
+    cell.NumberFormat = "0.00"
+    On Error GoTo 0
 End Sub
 
 Private Sub PutDate(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As Long, ByVal key As String, ByVal value As Variant)
