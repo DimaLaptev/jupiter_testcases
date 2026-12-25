@@ -14,6 +14,10 @@
 
 Private Const LOG_SHEET As String = "Лог"
 Private Const START_SHEET As String = "Запуск"
+' Временно по просьбе заказчика: на первой строке бумаги BP = СУММ колонки Y этого блока, BO = BN-BP.
+' Правила второй выплаты и выплаты не на счёт 306 записаны и пока не применяются.
+' Чтобы вернуть прежнюю запись BP числом и формулу BO с ЕСЛИ, поставить CoupBpSumY = False.
+Private Const CoupBpSumY As Boolean = True
 Private stepName As String
 Private batchStats As Object
 Private batchOrder As Collection
@@ -476,8 +480,8 @@ Private Sub WriteStartTable()
             r = r + 1
         Next key
     End If
-    ws.Range("B9:D" & CStr(r)).NumberFormat = "0"
-    ws.Range("E9:G" & CStr(r)).NumberFormat = "#,##0.00"
+    SetCellFormat ws.Range("B9:D" & CStr(r)), "0", "0"
+    SetCellFormat ws.Range("E9:G" & CStr(r)), "#,##0.00", "# ##0,00"
     r = r + 1
     ws.Cells(r, 1).Value = "* Столбцы сумма доходов и расходов заполняются только по сделкам продажи, которые были обработаны в текущей загрузке"
     ws.Cells(r + 1, 1).Value = "** Столбцы кол-во покупки и продажи в шт заполняется без учета сделок РЕПО (т.е. только покупки и продажи)"
@@ -1155,21 +1159,21 @@ Private Sub ApplyRowFormats(ByVal ws As Worksheet, ByVal cols As Object, ByVal r
         If Left$(CStr(ws.Cells(rowNum, c).Formula), 1) <> "=" Then
             If IsEmpty(v) Then GoTo NextFmt
             If VarType(v) = vbString Then GoTo NextFmt
-            If Not IsNumeric(v) Then GoTo NextFmt
+            If Not CellHasNumber(v) Then GoTo NextFmt
         End If
         If InStr(text, "количеств") > 0 Then
             SetQtyFormat ws.Cells(rowNum, c)
             GoTo NextFmt
         End If
         If InStr(text, "валюта") > 0 Then
-            ws.Cells(rowNum, c).NumberFormat = "0"
-        ElseIf InStr(text, "цена") > 0 And InStr(text, "валют") = 0 Then
-            ws.Cells(rowNum, c).NumberFormat = "0.0000"
+            SetCellFormat ws.Cells(rowNum, c), "0", "0"
+        ElseIf InStr(text, "цена") > 0 Then
+            SetCellFormat ws.Cells(rowNum, c), "0.0000", "0,0000"
         ElseIf InStr(text, "курс") > 0 And (InStr(text, "цб") > 0 Or InStr(text, "оплат") > 0 Or InStr(text, "выруч") > 0) Then
-            ws.Cells(rowNum, c).NumberFormat = "0.0000"
+            SetCellFormat ws.Cells(rowNum, c), "0.0000", "0,0000"
         ElseIf InStr(text, "дата") = 0 And InStr(text, "номер") = 0 And InStr(text, "код") = 0 Then
-            If IsNumeric(v) Or Left$(CStr(ws.Cells(rowNum, c).Formula), 1) = "=" Then
-                ws.Cells(rowNum, c).NumberFormat = "#,##0.00"
+            If CellHasNumber(v) Or Left$(CStr(ws.Cells(rowNum, c).Formula), 1) = "=" Then
+                SetCellFormat ws.Cells(rowNum, c), "#,##0.00", "# ##0,00"
             End If
         End If
 NextFmt:
@@ -1699,18 +1703,8 @@ Private Sub ApplyTotalRow(ByVal ws As Worksheet, ByVal cols As Object, ByVal tot
 End Sub
 
 Private Sub WriteTotalFormula(ByVal ws As Worksheet, ByVal rowNum As Long, ByVal col As Long, ByVal formulaText As String)
-    Dim eng As String
     If col < 1 Or Len(formulaText) = 0 Then Exit Sub
-    On Error Resume Next
-    ws.Cells(rowNum, col).FormulaLocal = formulaText
-    If Left$(CStr(ws.Cells(rowNum, col).Formula), 1) <> "=" And Left$(CStr(ws.Cells(rowNum, col).FormulaLocal), 1) <> "=" Then
-        eng = formulaText
-        eng = Replace(eng, "СУММ", "SUM")
-        eng = Replace(eng, "ОКРУГЛ", "ROUND")
-        eng = Replace(eng, ";", ",")
-        ws.Cells(rowNum, col).Formula = eng
-    End If
-    On Error GoTo 0
+    PutFormulaText ws.Cells(rowNum, col), formulaText
 End Sub
 
 Private Sub StyleTotalRow(ByVal ws As Worksheet, ByVal rowNum As Long, ByVal fillColor As Long)
@@ -3747,23 +3741,10 @@ End Sub
 
 Private Sub PutFormulaLocal(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As Long, ByVal key As String, ByVal formulaText As String)
     Dim col As Long
-    Dim eng As String
     col = ColOf(cols, key)
     If col = 0 Or Len(formulaText) = 0 Then Exit Sub
     On Error Resume Next
-    If InStr(1, CStr(ws.Cells(rowNum, col).NumberFormat), "@") > 0 Then
-        ws.Cells(rowNum, col).NumberFormat = "General"
-    End If
-    ws.Cells(rowNum, col).ClearContents
-    ws.Cells(rowNum, col).FormulaLocal = formulaText
-    If Left$(CStr(ws.Cells(rowNum, col).Formula), 1) <> "=" And Left$(CStr(ws.Cells(rowNum, col).FormulaLocal), 1) <> "=" Then
-        eng = formulaText
-        eng = Replace(eng, "СУММ", "SUM")
-        eng = Replace(eng, "ОКРУГЛ", "ROUND")
-        eng = Replace(eng, ";", ",")
-        ws.Cells(rowNum, col).Formula = eng
-    End If
-    On Error GoTo 0
+    PutFormulaText ws.Cells(rowNum, col), formulaText
 End Sub
 
 Private Function ColOf(ByVal cols As Object, ByVal key As String) As Long
@@ -3869,7 +3850,7 @@ Private Sub FixQtyFormats(ByVal ws As Worksheet, ByVal cols As Object)
     Dim lastRow As Long
     Dim v As Variant
     If cols Is Nothing Then Exit Sub
-    keys = Array("qtyInit", "qtyFact", "saleQty")
+    keys = Array("qtyInit", "qtyFact", "saleQty", "price", "priceBuy", "salePrice", "rateBuy", "saleRate")
     lastRow = LastSecurityRow(ws, cols)
     If lastRow < CLng(cols("firstData")) Then Exit Sub
     For i = LBound(keys) To UBound(keys)
@@ -3886,7 +3867,13 @@ Private Sub FixQtyFormats(ByVal ws As Worksheet, ByVal cols As Object)
             On Error GoTo 0
             If IsEmpty(v) Then GoTo NextQtyRow
             If VarType(v) = vbString Then GoTo NextQtyRow
-            If IsNumeric(v) Then SetQtyFormat ws.Cells(r, col)
+            If CellHasNumber(v) Then
+                If Left$(CStr(keys(i)), 3) = "qty" Or CStr(keys(i)) = "saleQty" Then
+                    SetQtyFormat ws.Cells(r, col)
+                Else
+                    SetCellFormat ws.Cells(r, col), "0.0000", "0,0000"
+                End If
+            End If
 NextQtyRow:
         Next r
 NextQtyKey:
@@ -3896,40 +3883,74 @@ End Sub
 Private Sub PutNum(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As Long, ByVal key As String, ByVal value As Double)
     Dim col As Long
     PutCell ws, cols, rowNum, key, value
-    If key <> "qtyInit" And key <> "qtyFact" And key <> "saleQty" Then Exit Sub
     If Not cols.Exists(key) Then Exit Sub
     col = CLng(cols(key))
     If col = 0 Then Exit Sub
-    SetQtyFormat ws.Cells(rowNum, col)
+    If key = "qtyInit" Or key = "qtyFact" Or key = "saleQty" Then
+        SetQtyFormat ws.Cells(rowNum, col)
+    ElseIf key = "price" Or key = "priceBuy" Or key = "salePrice" Or key = "rateBuy" Or key = "saleRate" Then
+        SetCellFormat ws.Cells(rowNum, col), "0.0000", "0,0000"
+    End If
 End Sub
 
+Private Function CellHasNumber(ByVal v As Variant) As Boolean
+    If IsEmpty(v) Or IsNull(v) Then Exit Function
+    If VarType(v) = vbDate Then
+        CellHasNumber = True
+    ElseIf VarType(v) <> vbString Then
+        CellHasNumber = IsNumeric(v)
+    End If
+End Function
+
 Private Sub SetQtyFormat(ByVal cell As Range)
+    SetCellFormat cell, "#,##0.00", "# ##0,00"
+End Sub
+
+Private Sub SetCellFormat(ByVal target As Range, ByVal invariantFmt As String, ByVal localFmt As String)
     Dim sep As String
     On Error Resume Next
     sep = CStr(Application.DecimalSeparator)
     If sep = "," Then
-        cell.NumberFormatLocal = "# ##0,00"
-        If Err.Number = 0 Then
-            On Error GoTo 0
-            Exit Sub
-        End If
+        target.NumberFormatLocal = localFmt
+        If Err.Number = 0 Then GoTo FormatDone
         Err.Clear
+        target.NumberFormat = invariantFmt
+    Else
+        target.NumberFormat = invariantFmt
+        If Err.Number = 0 Then GoTo FormatDone
+        Err.Clear
+        target.NumberFormatLocal = localFmt
     End If
-    cell.NumberFormat = "#,##0.00"
-    If Err.Number = 0 Then
-        On Error GoTo 0
-        Exit Sub
-    End If
+FormatDone:
     Err.Clear
-    cell.NumberFormatLocal = "0,00"
-    If Err.Number = 0 Then
-        On Error GoTo 0
-        Exit Sub
-    End If
-    Err.Clear
-    cell.NumberFormat = "0.00"
     On Error GoTo 0
 End Sub
+
+Private Sub PutFormulaText(ByVal cell As Range, ByVal formulaText As String)
+    If cell Is Nothing Or Len(formulaText) = 0 Then Exit Sub
+    On Error Resume Next
+    If InStr(1, CStr(cell.NumberFormat), "@") > 0 Then SetCellFormat cell, "General", "Общий"
+    cell.ClearContents
+    cell.FormulaLocal = formulaText
+    If Not cell.HasFormula Then cell.Formula = EnglishFormula(formulaText)
+    On Error GoTo 0
+End Sub
+
+Private Function EnglishFormula(ByVal formulaText As String) As String
+    Dim s As String
+    Dim i As Long
+    s = formulaText
+    s = Replace(s, "СУММ", "SUM")
+    s = Replace(s, "ОКРУГЛ", "ROUND")
+    s = Replace(s, "ЕСЛИ", "IF")
+    s = Replace(s, "Ч(", "N(")
+    For i = 2 To Len(s) - 1
+        If Mid$(s, i, 1) = "," Then
+            If Mid$(s, i - 1, 1) Like "#" And Mid$(s, i + 1, 1) Like "#" Then Mid$(s, i, 1) = "."
+        End If
+    Next i
+    EnglishFormula = Replace(s, ";", ",")
+End Function
 
 Private Sub PutDate(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As Long, ByVal key As String, ByVal value As Variant)
     If IsEmpty(value) Then Exit Sub
@@ -5449,13 +5470,13 @@ Private Sub WriteRepoLeg(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowN
     If nominal <= 0 Then nominal = NumVal(ws.Cells(rowNum, ColOf(cols, "nom" & prefix)).Value)
     RepoNum ws, rowNum, ColOf(cols, "nom" & prefix), nominal
     RepoNum ws, rowNum, ColOf(cols, "price" & prefix), RepoPrice(deal, nominal)
-    ws.Cells(rowNum, ColOf(cols, "price" & prefix)).NumberFormat = "0.00000000"
+    SetCellFormat ws.Cells(rowNum, ColOf(cols, "price" & prefix)), "0.00000000", "0,00000000"
     RepoNum ws, rowNum, ColOf(cols, "cpr" & prefix), CurCode(CStr(deal("priceCur")), CStr(deal("settleCur")))
     RepoNum ws, rowNum, ColOf(cols, "cst" & prefix), CurCode(CStr(deal("settleCur")), "RUR")
     rate = RepoRate(deal, rates, partNo)
     If rate > 0 Then
         RepoNum ws, rowNum, ColOf(cols, "rate" & prefix), rate
-        ws.Cells(rowNum, ColOf(cols, "rate" & prefix)).NumberFormat = "0.0000"
+        SetCellFormat ws.Cells(rowNum, ColOf(cols, "rate" & prefix)), "0.0000", "0,0000"
     Else
         ws.Cells(rowNum, ColOf(cols, "rate" & prefix)).ClearContents
     End If
@@ -5726,28 +5747,9 @@ End Sub
 
 Private Sub RepoFormula(ByVal ws As Worksheet, ByVal rowNum As Long, ByVal col As Long, ByVal formulaText As String)
     Dim cell As Range
-    Dim eng As String
     If col < 1 Or Len(formulaText) = 0 Then Exit Sub
     Set cell = ws.Cells(rowNum, col)
-    On Error Resume Next
-    If InStr(1, CStr(cell.NumberFormat), "@") > 0 Then cell.NumberFormat = "General"
-    cell.FormulaLocal = formulaText
-    If Not cell.HasFormula Then
-        cell.NumberFormat = "General"
-        cell.ClearContents
-        cell.FormulaLocal = formulaText
-    End If
-    If Not cell.HasFormula Then
-        eng = formulaText
-        eng = Replace(eng, "16,5", "16.5")
-        eng = Replace(eng, "ЕСЛИ", "IF")
-        eng = Replace(eng, "ОКРУГЛ", "ROUND")
-        eng = Replace(eng, "Ч(", "N(")
-        eng = Replace(eng, ";", ",")
-        cell.NumberFormat = "General"
-        cell.Formula = eng
-    End If
-    On Error GoTo 0
+    PutFormulaText cell, formulaText
 End Sub
 
 Private Sub RepoPut(ByVal ws As Worksheet, ByVal rowNum As Long, ByVal col As Long, ByVal text As String)
@@ -5980,7 +5982,21 @@ Private Function WriteOneCoupon(ByVal ws As Worksheet, ByVal cols As Object, ByV
         LogInfo "купон", "ISIN " & isin & ": нет колонки даты выплаты купона"
         Exit Function
     End If
-    If CouponDateListed(ws.Cells(rowNum, ColOf(cols, "coupDate")).Value, payDate) Then Exit Function
+    If CouponDateListed(ws.Cells(rowNum, ColOf(cols, "coupDate")).Value, payDate) Then
+        If CoupBpSumY And kind = "306" Then
+            stepName = "формулы BP и BO " & isin
+            sumCol = ColOf(cols, "coupSum")
+            rubCol = ColOf(cols, "coupRub")
+            If rubCol = 0 Then rubCol = sumCol + 1
+            RefreshCoupBpBo ws, cols, rowNum, isin
+            EnsureCoupFormulas ws, rowNum, sumCol, rubCol, ColOf(cols, "coupNkdRub"), ColOf(cols, "coupExp"), ColOf(cols, "coupRate")
+            WriteOneCoupon = True
+        ElseIf Not CoupBpSumY And kind = "306" Then
+            stepName = "возврат числа BP " & isin
+            If RestoreCoupBpNumber(ws, cols, rowNum, isin) Then WriteOneCoupon = True
+        End If
+        Exit Function
+    End If
     stepName = "количество на дату поступления " & isin & ", строка " & CStr(rowNum)
     held = HeldQty(ws, cols, isin, bankDate)
     If Abs(held - qty) > 0.001 Then
@@ -6018,7 +6034,11 @@ Private Function WriteOneCoupon(ByVal ws As Worksheet, ByVal cols As Object, ByV
         End If
         If expCol > 0 Then
             stepName = "расход 201 купона " & isin & " " & CoupCellPlace(ws, rowNum, expCol)
-            AddCellNumber ws.Cells(rowNum, expCol), moved
+            If CoupBpSumY Then
+                RefreshCoupBpBo ws, cols, rowNum, isin
+            Else
+                AddCellNumber ws.Cells(rowNum, expCol), moved
+            End If
         Else
             LogInfo "купон", "ISIN " & isin & ": нет колонки «Расходы на приобретение (код 201)», НКД " & NumText(moved) & " не записан"
         End If
@@ -6088,12 +6108,84 @@ Private Sub EnsureCoupFormulas(ByVal ws As Worksheet, ByVal rowNum As Long, ByVa
     End If
     If expCol > 0 And expCol <> boCol Then
         expL = ColLetter(expCol) & CStr(rowNum)
-        boFormula = CStr(ws.Cells(rowNum, boCol).Formula)
-        If Left$(boFormula, 1) <> "=" Or InStr(1, boFormula, expL, vbTextCompare) = 0 Then
-            RepoFormula ws, rowNum, boCol, "=ЕСЛИ(" & rubL & "=0;0;" & rubL & "-" & expL & ")"
+        If CoupBpSumY Then
+            RepoFormula ws, rowNum, boCol, "=" & rubL & "-" & expL
+        Else
+            boFormula = CStr(ws.Cells(rowNum, boCol).Formula)
+            If Left$(boFormula, 1) <> "=" Or InStr(1, boFormula, expL, vbTextCompare) = 0 Then
+                RepoFormula ws, rowNum, boCol, "=ЕСЛИ(" & rubL & "=0;0;" & rubL & "-" & expL & ")"
+            End If
         End If
     End If
 End Sub
+
+Private Sub RefreshCoupBpBo(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As Long, ByVal isin As String)
+    Dim expCol As Long
+    Dim yCol As Long
+    Dim lastRow As Long
+    Dim rubCol As Long
+    Dim boCol As Long
+    Dim yLetter As String
+    expCol = ColOf(cols, "coupExp")
+    yCol = ColOf(cols, "nkdCoup3")
+    If expCol < 1 Then Exit Sub
+    If yCol < 1 Then
+        LogInfo "купон", "ISIN " & isin & ": нет колонки «Сумма, руб.» блока НКД при выплате купона, формула BP не записана"
+        Exit Sub
+    End If
+    lastRow = LastIsinRow(ws, cols, isin, rowNum)
+    yLetter = ColLetter(yCol)
+    RepoFormula ws, rowNum, expCol, "=СУММ(" & yLetter & CStr(rowNum) & ":" & yLetter & CStr(lastRow) & ")"
+    rubCol = ColOf(cols, "coupRub")
+    boCol = ColOf(cols, "coupNkdRub")
+    If rubCol > 0 And boCol > 0 And boCol <> expCol Then
+        RepoFormula ws, rowNum, boCol, "=" & ColLetter(rubCol) & CStr(rowNum) & "-" & ColLetter(expCol) & CStr(rowNum)
+    End If
+End Sub
+
+Private Function RestoreCoupBpNumber(ByVal ws As Worksheet, ByVal cols As Object, ByVal rowNum As Long, ByVal isin As String) As Boolean
+    Dim expCol As Long
+    Dim yCol As Long
+    Dim lastRow As Long
+    Dim rubCol As Long
+    Dim boCol As Long
+    Dim rateCol As Long
+    Dim total As Double
+    Dim r As Long
+    expCol = ColOf(cols, "coupExp")
+    yCol = ColOf(cols, "nkdCoup3")
+    If expCol < 1 Or yCol < 1 Then Exit Function
+    If Left$(CStr(ws.Cells(rowNum, expCol).Formula), 1) <> "=" Then Exit Function
+    lastRow = LastIsinRow(ws, cols, isin, rowNum)
+    For r = rowNum To lastRow
+        total = total + NumVal(ws.Cells(r, yCol).Value)
+    Next r
+    ws.Cells(rowNum, expCol).Value = CDbl(Application.WorksheetFunction.Round(total, 2))
+    rubCol = ColOf(cols, "coupRub")
+    boCol = ColOf(cols, "coupNkdRub")
+    rateCol = ColOf(cols, "coupRate")
+    If rubCol > 0 And rateCol > 0 Then
+        EnsureCoupFormulas ws, rowNum, ColOf(cols, "coupSum"), rubCol, boCol, expCol, rateCol
+    End If
+    If boCol > 0 And rubCol > 0 And boCol <> expCol Then
+        RepoFormula ws, rowNum, boCol, "=ЕСЛИ(" & ColLetter(rubCol) & CStr(rowNum) & "=0;0;" & ColLetter(rubCol) & CStr(rowNum) & "-" & ColLetter(expCol) & CStr(rowNum) & ")"
+    End If
+    RestoreCoupBpNumber = True
+End Function
+
+Private Function LastIsinRow(ByVal ws As Worksheet, ByVal cols As Object, ByVal isin As String, ByVal firstRow As Long) As Long
+    Dim r As Long
+    Dim codeCol As Long
+    Dim lastScan As Long
+    codeCol = ColOf(cols, "code")
+    LastIsinRow = firstRow
+    If codeCol < 1 Or firstRow < 1 Then Exit Function
+    lastScan = ws.Cells(ws.Rows.Count, codeCol).End(xlUp).Row
+    For r = firstRow + 1 To lastScan
+        If StrComp(Trim$(CStr(ws.Cells(r, codeCol).Value)), isin, vbTextCompare) <> 0 Then Exit Function
+        LastIsinRow = r
+    Next r
+End Function
 
 Private Function MoveCouponNkd(ByVal ws As Worksheet, ByVal cols As Object, ByVal isin As String, ByVal bankDate As Date, ByVal need As Double) As Double
     Dim rows() As Long
@@ -6300,7 +6392,7 @@ Private Sub AppendPaySum(ByVal cell As Range, ByVal amount As Double)
     End If
     fmt = CStr(target.NumberFormat)
     If InStr(1, fmt, "@") > 0 Then
-        target.NumberFormat = "General"
+        SetCellFormat target, "General", "Общий"
         fmt = "General"
     End If
     If IsError(target.Value) Then
@@ -6321,7 +6413,7 @@ PayFail:
     failNo = Err.Number
     failText = Err.Description
     On Error Resume Next
-    target.NumberFormat = "General"
+    SetCellFormat target, "General", "Общий"
     If IsError(target.Value) Then target.ClearContents
     target.Value = NumVal(target.Value) + amount
     LogInfo "купон", stepName & ". Формула не встала, записано число. Было «" & Left$(f, 150) & "», формат «" & fmt & "», объединение «" & merged & "». " & CStr(failNo) & " " & failText
