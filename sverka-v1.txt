@@ -332,7 +332,7 @@ Private Sub CollectRows(ByVal ws As Worksheet, ByVal cols As Object, ByVal buyCo
             ElseIf fullCol > 0 Then
                 DictMax buyComm, dealBuy, NumVal(ws.Cells(r, fullCol).Value)
             End If
-            RememberGroup buyDate, buyName, buyOrder, dealBuy, DateKey(CellByKey(ws, cols, r, "datePay")), rowName
+            RememberGroup buyDate, buyName, buyOrder, dealBuy, DateKey(CellByKey(ws, cols, r, "dateBuy")), rowName
             If rowHasSale Then DictAdd buysWithSale, dealBuy, 1
             If yellow Or rowHasSale Then
                 DictAdd buySold, dealBuy, NumVal(CellByKey(ws, cols, r, "costRub"))
@@ -343,7 +343,7 @@ Private Sub CollectRows(ByVal ws As Worksheet, ByVal cols As Object, ByVal buyCo
             DictAdd saleAmtAll, saleNo, NumVal(CellByKey(ws, cols, r, "saleAmt2"))
             DictAdd saleNkdAll, saleNo, SaleNkdOf(ws, cols, r)
             DictAdd saleCommAll, saleNo, NumVal(CellByKey(ws, cols, r, "saleComm"))
-            RememberGroup saleDate, saleName, saleOrder, saleNo, DateKey(CellByKey(ws, cols, r, "saleCash")), rowName
+            RememberGroup saleDate, saleName, saleOrder, saleNo, DateKey(CellByKey(ws, cols, r, "saleDate")), rowName
             If yellow Or rowHasSale Then
                 DictAdd yellowSale, saleNo, 1
                 DictAdd saleAmt, saleNo, NumVal(CellByKey(ws, cols, r, "saleAmt2"))
@@ -667,9 +667,10 @@ Private Function MapRegister(ByVal ws As Worksheet) As Object
     cols("curSettle") = FindCol(ws, headerRow, "валюта|расчет|приобрет", "")
     cols("code") = FindCol(ws, headerRow, "код ц/б", "")
     cols("issue") = FindCol(ws, headerRow, "выпуск", "")
-    cols("datePay") = FindCol(ws, headerRow, "дата|оплат|приобрет", "")
-    cols("saleCash") = FindCol(ws, headerRow, "получен|средств", "")
-    If CLng(cols("saleCash")) = 0 Then cols("saleCash") = FindCol(ws, headerRow, "дата|оплат|реализац", "")
+    cols("dateBuy") = FindCol(ws, headerRow, "дата|заключен|приобрет", "")
+    cols("saleDate") = FindCol(ws, headerRow, "дата|заключен", "приобрет")
+    If CLng(cols("dateBuy")) = 0 Then LogInfo "даты", "лист " & ws.Name & ": нет колонки «Дата заключения сделки приобретения»."
+    If CLng(cols("saleDate")) = 0 Then LogInfo "даты", "лист " & ws.Name & ": нет колонки «Дата заключения сделки» продажи."
     cols("coupDate") = FindCol(ws, headerRow, "дата выплаты купона", "")
     cols("coupSum") = FindCol(ws, headerRow, "сумма в валюте|выплат", "")
     missing = ""
@@ -697,6 +698,8 @@ Private Function FindPurposeHeader(ByVal ws As Worksheet, ByRef purposeCol As Lo
     Dim pCol As Long
     Dim dCol As Long
     Dim kCol As Long
+    Dim dRub As Long
+    Dim kRub As Long
     purposeCol = 0
     debitCol = 0
     creditCol = 0
@@ -704,12 +707,18 @@ Private Function FindPurposeHeader(ByVal ws As Worksheet, ByRef purposeCol As Lo
         pCol = 0
         dCol = 0
         kCol = 0
+        dRub = 0
+        kRub = 0
         For c = 1 To 25
             text = Squash(CellMergeText(ws.Cells(r, c)))
             If InStr(text, "назначен") > 0 And pCol = 0 Then pCol = c
-            If (text = "дебет" Or Left$(text, 6) = "дебет ") And dCol = 0 Then dCol = c
-            If (text = "кредит" Or Left$(text, 7) = "кредит ") And kCol = 0 Then kCol = c
+            If InStr(text, "дебет") > 0 And InStr(text, "руб") > 0 And dRub = 0 Then dRub = c
+            If InStr(text, "кредит") > 0 And InStr(text, "руб") > 0 And kRub = 0 Then kRub = c
+            If (text = "дебет" Or Left$(text, 6) = "дебет ") And InStr(text, "руб") = 0 And dCol = 0 Then dCol = c
+            If (text = "кредит" Or Left$(text, 7) = "кредит ") And InStr(text, "руб") = 0 And kCol = 0 Then kCol = c
         Next c
+        If dRub > 0 Then dCol = dRub
+        If kRub > 0 Then kCol = kRub
         If pCol > 0 And dCol > 0 And kCol > 0 Then
             purposeCol = pCol
             debitCol = dCol
@@ -2329,19 +2338,50 @@ Private Sub WriteColorTotals(ByVal ws As Worksheet, ByVal pack As Object)
 End Sub
 
 Private Sub WriteOneTotal(ByVal ws As Worksheet, ByRef r As Long, ByVal debitCol As Long, ByVal creditCol As Long, ByVal purposeCol As Long, ByVal color As Long, ByVal title As String, ByVal pack As Object)
-    Dim debit As Double
-    Dim credit As Double
-    debit = PackSum(pack, "deb", color)
-    credit = PackSum(pack, "cred", color)
-    If Abs(debit) < 0.0001 And Abs(credit) < 0.0001 And Not PackHasColor(pack, color) Then Exit Sub
+    Dim firstR As Long
+    Dim lastR As Long
+    If Not PackHasColor(pack, color) Then Exit Sub
+    ColorSpan ws, pack, color, firstR, lastR
+    If firstR < 1 Or lastR < firstR Then Exit Sub
     ws.Cells(r, debitCol).Interior.Color = color
     ws.Cells(r, creditCol).Interior.Color = color
     ws.Cells(r, debitCol).NumberFormat = "#,##0.00"
     ws.Cells(r, creditCol).NumberFormat = "#,##0.00"
-    ws.Cells(r, debitCol).Value = debit
-    ws.Cells(r, creditCol).Value = credit
+    WriteSumFormula ws.Cells(r, debitCol), ws.Cells(firstR, debitCol), ws.Cells(lastR, debitCol)
+    WriteSumFormula ws.Cells(r, creditCol), ws.Cells(firstR, creditCol), ws.Cells(lastR, creditCol)
     ws.Cells(r, purposeCol).Value = "сумма строк: " & title
     r = r + 1
+End Sub
+
+Private Sub ColorSpan(ByVal ws As Worksheet, ByVal pack As Object, ByVal color As Long, ByRef firstR As Long, ByRef lastR As Long)
+    Dim r As Long
+    Dim lastData As Long
+    Dim rowColor As Long
+    firstR = 0
+    lastR = 0
+    lastData = StatementDataLast(ws, pack)
+    For r = CLng(pack("header")) + 1 To lastData
+        rowColor = 0
+        On Error Resume Next
+        rowColor = ws.Cells(r, 1).Interior.Color
+        On Error GoTo 0
+        If rowColor = color Then
+            If firstR = 0 Then firstR = r
+            lastR = r
+        End If
+    Next r
+End Sub
+
+Private Sub WriteSumFormula(ByVal target As Range, ByVal firstCell As Range, ByVal lastCell As Range)
+    Dim addr As String
+    addr = firstCell.Address(False, False) & ":" & lastCell.Address(False, False)
+    On Error Resume Next
+    target.FormulaLocal = "=СУММ(" & addr & ")"
+    If Err.Number <> 0 Then
+        Err.Clear
+        target.Formula = "=SUM(" & addr & ")"
+    End If
+    On Error GoTo 0
 End Sub
 
 Private Function PackHasColor(ByVal pack As Object, ByVal color As Long) As Boolean
