@@ -3,7 +3,10 @@
 ' Макрос 2. Сверка строк обычного регистра с выпиской.
 ' Строка входит, если она жёлтая или если на ней есть продажа.
 ' Номер сделки читается из «Назначения платежа» после «Сделка №».
-' Покрашенные строки поднимаются вверх: сделки, РЕПО, купон, депозитарий.
+' Если по номеру не нашли, среди строк без номера ищется строка той же даты, бумаги и суммы.
+' Дата выписки сравнивается с датой оплаты покупки и датой получения средств по продаже.
+' Строки с расхождением суммы красятся красным.
+' Покрашенные строки поднимаются вверх: сделки, расхождения, РЕПО, купон, депозитарий.
 ' «Номер карты», «Родительский документ» и «УИП» не заполняются.
 ' Отчёт брокера, курсы и файл купонов не открываются. Регистр РЕПО открывается для серой покраски.
 
@@ -15,6 +18,7 @@ Private Const YEAR_CELL As String = "B7"
 Private Const VERSION_TEXT As String = "Версия 3 от 2026-12-23"
 Private Const SOLD_HEADER As String = "Продано"
 Private Const REPO_COLOR As Long = 12566463
+Private Const DIFF_COLOR As Long = 8421631 ' RGB(255, 128, 128)
 
 Private stepName As String
 Private openedHere As Collection
@@ -215,6 +219,7 @@ Private Sub ReconcileSheet(ByVal ws As Worksheet, ByVal files As Collection, ByV
         If StatementMatches(pack, fio, code, currencies) Then
             matched = matched + 1
             LogInfo "выписка", client & " -> " & CStr(pack("name")) & ", валюта " & CStr(pack("currency"))
+            If CLng(pack("dateCol")) < 1 Then LogStop client & ": в выписке " & CStr(pack("name")) & " не найдена колонка «Дата»"
             AbsorbLines pack, linesByKey, tradeLines, allLines, depo
             Set packsByName(CStr(pack("name"))) = pack
         Else
@@ -224,10 +229,10 @@ NextFile:
     Next path
     If matched = 0 Then LogStop client & ": нет выписки с той же валютой и ФИО или кодом клиента"
 
-    MatchWithoutNumber client, allLines, linesByKey, packsByName, painted, bag, yellowBuy, yellowSale, buyCost, buyNkd, buyComm, saleAmt, saleNkd, saleComm, paintDebit, paintCredit
     HideRepoLines linesByKey, repoDeals
     DropRepoKeys yellowBuy, repoDeals
     DropRepoKeys yellowSale, repoDeals
+    MatchWithoutNumber client, allLines, linesByKey, packsByName, bag, yellowBuy, yellowSale, buyCost, buyNkd, buyComm, saleAmt, saleNkd, saleComm
 
     foundLines = 0
     CompareSet client, "buy", "покупка", yellowBuy, buyCost, buySold, True, linesByKey, foundLines, packsByName, painted, paintDebit, paintCredit
@@ -332,7 +337,7 @@ Private Sub CollectRows(ByVal ws As Worksheet, ByVal cols As Object, ByVal buyCo
             ElseIf fullCol > 0 Then
                 DictMax buyComm, dealBuy, NumVal(ws.Cells(r, fullCol).Value)
             End If
-            RememberGroup buyDate, buyName, buyOrder, dealBuy, DateKey(CellByKey(ws, cols, r, "dateBuy")), rowName
+            RememberGroup buyDate, buyName, buyOrder, dealBuy, PayDateKey(CellByKey(ws, cols, r, "datePay")), rowName
             If rowHasSale Then DictAdd buysWithSale, dealBuy, 1
             If yellow Or rowHasSale Then
                 DictAdd buySold, dealBuy, NumVal(CellByKey(ws, cols, r, "costRub"))
@@ -343,7 +348,7 @@ Private Sub CollectRows(ByVal ws As Worksheet, ByVal cols As Object, ByVal buyCo
             DictAdd saleAmtAll, saleNo, NumVal(CellByKey(ws, cols, r, "saleAmt2"))
             DictAdd saleNkdAll, saleNo, SaleNkdOf(ws, cols, r)
             DictAdd saleCommAll, saleNo, NumVal(CellByKey(ws, cols, r, "saleComm"))
-            RememberGroup saleDate, saleName, saleOrder, saleNo, DateKey(CellByKey(ws, cols, r, "saleDate")), rowName
+            RememberGroup saleDate, saleName, saleOrder, saleNo, PayDateKey(CellByKey(ws, cols, r, "saleCash")), rowName
             If yellow Or rowHasSale Then
                 DictAdd yellowSale, saleNo, 1
                 DictAdd saleAmt, saleNo, NumVal(CellByKey(ws, cols, r, "saleAmt2"))
@@ -378,6 +383,7 @@ Private Sub CompareSet(ByVal client As String, ByVal kind As String, ByVal kindR
     Dim fileText As String
     Dim diff As Double
     Dim lookup As String
+    Dim rowColor As Long
 
     If numbers Is Nothing Then Exit Sub
     For Each key In numbers.Keys
@@ -402,11 +408,15 @@ Private Sub CompareSet(ByVal client As String, ByVal kind As String, ByVal kindR
                 If Len(rowText) > 0 Then rowText = rowText & ","
                 rowText = rowText & LineField(CStr(packed), 2)
                 fileText = LineField(CStr(packed), 3)
-                PaintPacked packsByName, painted, CStr(packed), KindColor(kind), paintDebit, paintCredit
                 If writeSold Then PutSoldAmount packsByName, CStr(packed), sold
             Next packed
             stmtAmt = Round(stmtAmt, 2)
             diff = Round(stmtAmt - regAmt, 2)
+            rowColor = KindColor(kind)
+            If Abs(diff) >= 0.01 Then rowColor = DIFF_COLOR
+            For Each packed In bucket
+                PaintPacked packsByName, painted, CStr(packed), rowColor, paintDebit, paintCredit
+            Next packed
             WriteDiff client, fileText, rowText, kindRu, dealNo, stmtAmt, regAmt, diff, sold, writeSold, IIf(Abs(diff) >= 0.01, "сумма", "")
             If Abs(diff) >= 0.01 Then LogLine client, fileText, kindRu, dealNo, "error", "расхождение " & NumText(diff)
         End If
@@ -523,7 +533,7 @@ Private Sub AbsorbLines(ByVal pack As Object, ByVal linesByKey As Object, ByVal 
         kind = KindOf(purpose, True)
         dealNo = DealNoOf(purpose, kind)
         If Len(dealNo) = 0 Then dealNo = DigitsAfter(purpose, "Сделка №")
-        If Len(dealNo) = 0 Then dealNo = DigitsAfter(purpose, "по сделке")
+        If Len(dealNo) = 0 Then dealNo = DealNoAfterPoSdelke(purpose)
         If Len(kind) = 0 And Len(dealNo) = 0 Then GoTo NextLine
         If Len(kind) = 0 Then kind = "plain"
         If kind = "depo" And Not depo Then GoTo NextLine
@@ -600,8 +610,39 @@ Private Function DealNoOf(ByVal purpose As String, ByVal kind As String) As Stri
         Case "buy", "sale", "nkdBuy", "nkdSale"
             DealNoOf = DigitsAfter(purpose, "Сделка №")
         Case "commBuy", "commSale"
-            DealNoOf = DigitsAfter(purpose, "по сделке")
+            DealNoOf = DealNoAfterPoSdelke(purpose)
     End Select
+End Function
+
+' В назначении без номера после «по сделке» сразу идёт «от» с датой. День этой даты номером не считается.
+Private Function DealNoAfterPoSdelke(ByVal purpose As String) As String
+    Dim p As Long
+    Dim i As Long
+    Dim j As Long
+    Dim rest As String
+    Dim lead As String
+    Dim tail As String
+    p = InStr(1, purpose, "по сделке", vbTextCompare)
+    If p = 0 Then Exit Function
+    rest = Mid$(purpose, p + 9)
+    i = 1
+    Do While i <= Len(rest)
+        If IsDigitChar(Mid$(rest, i, 1)) Then Exit Do
+        i = i + 1
+    Loop
+    If i > Len(rest) Then Exit Function
+    lead = " " & Squash(Left$(rest, i - 1)) & " "
+    If InStr(lead, " от ") > 0 Then Exit Function
+    j = i
+    Do While j <= Len(rest)
+        If Not IsDigitChar(Mid$(rest, j, 1)) Then Exit Do
+        j = j + 1
+    Loop
+    If j - i <= 2 Then
+        tail = Replace$(Replace$(Mid$(rest, i, 10), "-", "."), "/", ".")
+        If tail Like "##.##.####" Then Exit Function
+    End If
+    DealNoAfterPoSdelke = Mid$(rest, i, j - i)
 End Function
 
 Private Function DigitsAfter(ByVal text As String, ByVal mark As String) As String
@@ -667,10 +708,12 @@ Private Function MapRegister(ByVal ws As Worksheet) As Object
     cols("curSettle") = FindCol(ws, headerRow, "валюта|расчет|приобрет", "")
     cols("code") = FindCol(ws, headerRow, "код ц/б", "")
     cols("issue") = FindCol(ws, headerRow, "выпуск", "")
-    cols("dateBuy") = FindCol(ws, headerRow, "дата|заключен|приобрет", "")
-    cols("saleDate") = FindCol(ws, headerRow, "дата|заключен", "приобрет")
-    If CLng(cols("dateBuy")) = 0 Then LogInfo "даты", "лист " & ws.Name & ": нет колонки «Дата заключения сделки приобретения»."
-    If CLng(cols("saleDate")) = 0 Then LogInfo "даты", "лист " & ws.Name & ": нет колонки «Дата заключения сделки» продажи."
+    cols("datePay") = FindCol(ws, headerRow, "дата|оплат|приобрет", "")
+    cols("saleCash") = FindCol(ws, headerRow, "дата|получен|средств", "")
+    If CLng(cols("saleCash")) = 0 Then cols("saleCash") = FindCol(ws, headerRow, "получен|средств", "")
+    If CLng(cols("saleCash")) = 0 Then cols("saleCash") = FindCol(ws, headerRow, "дата|оплат|реализац", "")
+    If CLng(cols("datePay")) = 0 Then LogInfo "даты", "лист " & ws.Name & ": нет колонки «Дата оплаты по сделке приобретения»."
+    If CLng(cols("saleCash")) = 0 Then LogInfo "даты", "лист " & ws.Name & ": нет колонки «Дата получения денежных средств»."
     cols("coupDate") = FindCol(ws, headerRow, "дата выплаты купона", "")
     cols("coupSum") = FindCol(ws, headerRow, "сумма в валюте|выплат", "")
     missing = ""
@@ -1447,33 +1490,64 @@ Private Function CouponAmountList(ByVal cell As Range) As Collection
     result.Add NumVal(cell.Value)
 End Function
 
-Private Sub MatchWithoutNumber(ByVal client As String, ByVal allLines As Collection, ByVal linesByKey As Object, ByVal packsByName As Object, ByVal painted As Object, ByVal bag As Object, ByVal yellowBuy As Object, ByVal yellowSale As Object, ByVal buyCost As Object, ByVal buyNkd As Object, ByVal buyComm As Object, ByVal saleAmt As Object, ByVal saleNkd As Object, ByVal saleComm As Object, ByRef paintDebit As Double, ByRef paintCredit As Double)
+Private Sub MatchWithoutNumber(ByVal client As String, ByVal allLines As Collection, ByVal linesByKey As Object, ByVal packsByName As Object, ByVal bag As Object, ByVal yellowBuy As Object, ByVal yellowSale As Object, ByVal buyCost As Object, ByVal buyNkd As Object, ByVal buyComm As Object, ByVal saleAmt As Object, ByVal saleNkd As Object, ByVal saleComm As Object)
+    Dim looseLines() As String
+    Dim looseText() As String
+    Dim looseAmt() As Double
+    Dim looseUsed() As Boolean
+    Dim groups As Object
+    Dim members As Collection
     Dim packed As Variant
+    Dim item As Variant
+    Dim key As Variant
     Dim kind As String
-    Dim dealNo As String
+    Dim payKey As String
+    Dim lookup As String
     Dim order As Collection
     Dim dates As Object
     Dim names As Object
-    Dim i As Long
+    Dim freeDeals As Collection
+    Dim deal As Variant
     Dim candidate As String
+    Dim bestDeal As String
+    Dim bestLine As Long
+    Dim bestGap As Double
+    Dim gap As Double
     Dim amount As Double
     Dim regAmt As Double
-    Dim purpose As String
-    Dim payKey As String
-    Dim linked As Long
-    Set order = bag("buyOrder")
-    Set dates = bag("buyDate")
-    Set names = bag("buyName")
+    Dim n As Long
+    Dim i As Long
+    Dim exactN As Long
+    Dim nearN As Long
+
+    If allLines.Count = 0 Then Exit Sub
+    ReDim looseLines(1 To allLines.Count)
+    ReDim looseText(1 To allLines.Count)
+    ReDim looseAmt(1 To allLines.Count)
+    ReDim looseUsed(1 To allLines.Count)
+    Set groups = CreateObject("Scripting.Dictionary")
+
     For Each packed In allLines
         kind = LineField(CStr(packed), 0)
-        dealNo = LineField(CStr(packed), 1)
-        If Len(dealNo) > 0 Then GoTo NextLoose
+        If Len(LineField(CStr(packed), 1)) > 0 Then GoTo NextLoose
         If Not IsLooseKind(kind) Then GoTo NextLoose
-        purpose = LinePurpose(packsByName, CStr(packed))
-        payKey = PurposeDateAfterOt(purpose)
+        payKey = StatementPayKey(packsByName, CStr(packed))
         If Len(payKey) = 0 Then GoTo NextLoose
-        amount = SideAmount(kind, CDbl(LineField(CStr(packed), 4)), CDbl(LineField(CStr(packed), 5)))
+        amount = Round(SideAmount(kind, CDbl(LineField(CStr(packed), 4)), CDbl(LineField(CStr(packed), 5))), 2)
         If Abs(amount) < 0.01 Then GoTo NextLoose
+        n = n + 1
+        looseLines(n) = CStr(packed)
+        looseText(n) = LinePurpose(packsByName, CStr(packed))
+        looseAmt(n) = amount
+        lookup = kind & "|" & payKey
+        If Not groups.Exists(lookup) Then groups.Add lookup, New Collection
+        groups(lookup).Add n
+NextLoose:
+    Next packed
+
+    For Each key In groups.Keys
+        pSplit CStr(key), kind, payKey
+        Set members = groups(key)
         If IsBuyFamily(kind) Then
             Set order = bag("buyOrder")
             Set dates = bag("buyDate")
@@ -1483,27 +1557,69 @@ Private Sub MatchWithoutNumber(ByVal client As String, ByVal allLines As Collect
             Set dates = bag("saleDate")
             Set names = bag("saleName")
         End If
+        Set freeDeals = New Collection
         For i = 1 To order.Count
             candidate = CStr(order(i))
-            If linesByKey.Exists(kind & "|" & candidate) Then GoTo NextCandidate
-            If Not FamilyYellow(kind, candidate, yellowBuy, yellowSale) Then GoTo NextCandidate
-            If CStr(dates(candidate)) <> payKey Then GoTo NextCandidate
-            If Not NameInPurpose(CStr(names(candidate)), purpose) Then GoTo NextCandidate
-            regAmt = GroupAmount(kind, candidate, yellowBuy, yellowSale, buyCost, buyNkd, buyComm, saleAmt, saleNkd, saleComm, bag)
-            If Abs(Round(regAmt - amount, 2)) >= 0.01 Then GoTo NextCandidate
-            linked = linked + 1
-            If FamilyYellow(kind, candidate, yellowBuy, yellowSale) Then
-                AddMatchedLine linesByKey, kind, candidate, CStr(packed)
-            Else
-                PaintPacked packsByName, painted, CStr(packed), KindColor(kind), paintDebit, paintCredit
-                WriteDiff client, LineField(CStr(packed), 3), LineField(CStr(packed), 2), KindRu(kind), candidate, amount, Round(regAmt, 2), 0, 0, False, "без номера"
+            If CStr(dates(candidate)) = payKey Then
+                If Not linesByKey.Exists(kind & "|" & candidate) Then
+                    If FamilyYellow(kind, candidate, yellowBuy, yellowSale) Then freeDeals.Add candidate
+                End If
             End If
-            Exit For
-NextCandidate:
         Next i
-NextLoose:
-    Next packed
-    If linked > 0 Then LogInfo "без номера", client & ": сопоставлено строк " & CStr(linked)
+        If freeDeals.Count = 0 Then GoTo NextGroup
+
+        ' Сначала точные совпадения суммы.
+        For Each item In members
+            i = CLng(item)
+            For Each deal In freeDeals
+                candidate = CStr(deal)
+                If linesByKey.Exists(kind & "|" & candidate) Then GoTo NextExact
+                regAmt = Round(GroupAmount(kind, candidate, yellowBuy, yellowSale, buyCost, buyNkd, buyComm, saleAmt, saleNkd, saleComm, bag), 2)
+                If Abs(Round(regAmt - looseAmt(i), 2)) >= 0.01 Then GoTo NextExact
+                If Not NameInPurpose(CStr(names(candidate)), looseText(i)) Then GoTo NextExact
+                AddMatchedLine linesByKey, kind, candidate, looseLines(i)
+                looseUsed(i) = True
+                exactN = exactN + 1
+                Exit For
+NextExact:
+            Next deal
+        Next item
+
+        ' Затем ближайшие по сумме пары той же даты и бумаги.
+        Do
+            bestLine = 0
+            bestDeal = ""
+            bestGap = 0
+            For Each deal In freeDeals
+                candidate = CStr(deal)
+                If linesByKey.Exists(kind & "|" & candidate) Then GoTo NextNear
+                regAmt = Round(GroupAmount(kind, candidate, yellowBuy, yellowSale, buyCost, buyNkd, buyComm, saleAmt, saleNkd, saleComm, bag), 2)
+                If Abs(regAmt) < 0.01 Then GoTo NextNear
+                For Each item In members
+                    i = CLng(item)
+                    If Not looseUsed(i) Then
+                        gap = Abs(Round(regAmt - looseAmt(i), 2))
+                        If bestLine = 0 Or gap < bestGap Then
+                            If NameInPurpose(CStr(names(candidate)), looseText(i)) Then
+                                bestLine = i
+                                bestDeal = candidate
+                                bestGap = gap
+                            End If
+                        End If
+                    End If
+                Next item
+NextNear:
+            Next deal
+            If bestLine = 0 Then Exit Do
+            AddMatchedLine linesByKey, kind, bestDeal, looseLines(bestLine)
+            looseUsed(bestLine) = True
+            nearN = nearN + 1
+        Loop
+NextGroup:
+    Next key
+
+    If exactN > 0 Then LogInfo "без номера", client & ": сопоставлено строк " & CStr(exactN)
+    If nearN > 0 Then LogInfo "без номера", client & ": строк с другой суммой, взятых по дате и бумаге: " & CStr(nearN)
 End Sub
 
 Private Function IsLooseKind(ByVal kind As String) As Boolean
@@ -1727,14 +1843,12 @@ End Function
 
 Private Sub PaintCoupons(ByVal client As String, ByVal allLines As Collection, ByVal coupons As Collection, ByVal packsByName As Object, ByVal painted As Object, ByVal y1 As Long, ByVal y2 As Long, ByRef paintDebit As Double, ByRef paintCredit As Double)
     Dim packed As Variant
-    Dim purpose As String
     Dim payKey As String
     Dim amount As Double
     Dim paintedN As Long
     For Each packed In allLines
         If LineField(CStr(packed), 0) <> "coupon" Then GoTo NextCoupon
-        purpose = LinePurpose(packsByName, CStr(packed))
-        payKey = FirstDateKey(purpose)
+        payKey = StatementPayKey(packsByName, CStr(packed))
         amount = SideAmount("coupon", CDbl(LineField(CStr(packed), 4)), CDbl(LineField(CStr(packed), 5)))
         If Len(payKey) = 0 Then
             PaintPacked packsByName, painted, CStr(packed), KindColor("coupon"), paintDebit, paintCredit
@@ -1770,13 +1884,22 @@ Private Function StatementPayKey(ByVal packsByName As Object, ByVal packed As St
     Dim fileName As String
     Dim rowNum As Long
     Dim col As Long
+    Dim raw As Variant
     fileName = LineField(packed, 3)
     If Not packsByName.Exists(fileName) Then Exit Function
     Set pack = packsByName(fileName)
     col = CLng(pack("dateCol"))
     If col < 1 Then Exit Function
     rowNum = CLng(LineField(packed, 2))
-    StatementPayKey = DateKey(pack("ws").Cells(rowNum, col).Value)
+    raw = pack("ws").Cells(rowNum, col).Value
+    StatementPayKey = PayDateKey(raw)
+End Function
+
+Private Function PayDateKey(ByVal raw As Variant) As String
+    If VarType(raw) = vbDouble Then
+        If raw >= 32874 And raw < 73416 Then raw = CDate(raw)
+    End If
+    PayDateKey = DateKey(raw)
 End Function
 
 Private Function LinePurpose(ByVal packsByName As Object, ByVal packed As String) As String
@@ -1964,9 +2087,19 @@ Private Function FindPayDateCol(ByVal ws As Worksheet, ByVal headerRow As Long) 
     Dim best As Long
     Dim bestScore As Long
     Dim r0 As Long
-    r0 = headerRow - 1
-    If r0 < 1 Then r0 = 1
-    For r = r0 To headerRow + 2
+    Dim r1 As Long
+    Dim pass As Long
+    For pass = 1 To 2
+    If pass = 1 Then
+        r0 = headerRow
+        r1 = headerRow
+    Else
+        If best > 0 Then Exit For
+        r0 = headerRow - 1
+        If r0 < 1 Then r0 = 1
+        r1 = headerRow + 2
+    End If
+    For r = r0 To r1
         For c = 1 To 25
             text = Squash(CellMergeText(ws.Cells(r, c)))
             score = 0
@@ -1980,6 +2113,7 @@ Private Function FindPayDateCol(ByVal ws As Worksheet, ByVal headerRow As Long) 
             End If
         Next c
     Next r
+    Next pass
     FindPayDateCol = best
 End Function
 
@@ -2023,22 +2157,6 @@ Private Function ParseDateText(ByVal text As String) As Date
         End If
 NextSpot:
     Next i
-End Function
-
-Private Function PurposeDateAfterOt(ByVal text As String) As String
-    Dim p As Long
-    Dim d As Date
-    p = InStr(1, text, " от ", vbTextCompare)
-    If p = 0 Then
-        If LCase$(Left$(Trim$(text), 3)) = "от " Then
-            p = 1
-        Else
-            Exit Function
-        End If
-    End If
-    d = ParseDateText(Mid$(text, p))
-    If CDbl(d) < 1 Then Exit Function
-    PurposeDateAfterOt = Format$(d, "yyyy-mm-dd")
 End Function
 
 Private Function FirstDateKey(ByVal text As String) As String
@@ -2295,14 +2413,16 @@ End Function
 Private Function GroupRank(ByVal color As Long) As Long
     If color = RGB(189, 215, 238) Then
         GroupRank = 1
-    ElseIf color = REPO_COLOR Then
+    ElseIf color = DIFF_COLOR Then
         GroupRank = 2
-    ElseIf color = RGB(198, 224, 180) Then
+    ElseIf color = REPO_COLOR Then
         GroupRank = 3
-    ElseIf color = RGB(248, 203, 173) Then
+    ElseIf color = RGB(198, 224, 180) Then
         GroupRank = 4
-    Else
+    ElseIf color = RGB(248, 203, 173) Then
         GroupRank = 5
+    Else
+        GroupRank = 6
     End If
 End Function
 
@@ -2332,6 +2452,7 @@ Private Sub WriteColorTotals(ByVal ws As Worksheet, ByVal pack As Object)
     creditCol = CLng(pack("creditCol"))
     purposeCol = CLng(pack("purposeCol"))
     WriteOneTotal ws, r, debitCol, creditCol, purposeCol, RGB(189, 215, 238), "сделки", pack
+    WriteOneTotal ws, r, debitCol, creditCol, purposeCol, DIFF_COLOR, "расхождения", pack
     WriteOneTotal ws, r, debitCol, creditCol, purposeCol, REPO_COLOR, "РЕПО", pack
     WriteOneTotal ws, r, debitCol, creditCol, purposeCol, RGB(198, 224, 180), "купон", pack
     WriteOneTotal ws, r, debitCol, creditCol, purposeCol, RGB(248, 203, 173), "депозитарий", pack
