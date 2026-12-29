@@ -6,6 +6,8 @@
 ' Если по номеру не нашли, среди строк без номера ищется строка той же даты, бумаги и суммы.
 ' Дата выписки сравнивается с датой оплаты покупки и датой получения средств по продаже.
 ' Строки с расхождением суммы красятся красным.
+' Сделка ищется в выписке своей валюты расчётов. Валютная сделка и её НКД сверяются в валюте,
+' комиссия брокера сверяется в рублях и может лежать в рублёвой выписке.
 ' Покрашенные строки поднимаются вверх: сделки, расхождения, РЕПО, купон, депозитарий.
 ' «Номер карты», «Родительский документ» и «УИП» не заполняются.
 ' Отчёт брокера, курсы и файл купонов не открываются. Регистр РЕПО открывается для серой покраски.
@@ -21,6 +23,7 @@ Private Const REPO_COLOR As Long = 12566463
 Private Const DIFF_COLOR As Long = 8421631 ' RGB(255, 128, 128)
 
 Private stepName As String
+Private fxKinds As Object
 Private openedHere As Collection
 Private saveThese As Object
 Private oldScreen As Boolean
@@ -194,6 +197,14 @@ Private Sub ReconcileSheet(ByVal ws As Worksheet, ByVal files As Collection, ByV
     Set bag("buyOrder") = New Collection
     Set bag("saleOrder") = New Collection
     Set bag("coupons") = New Collection
+    Set bag("buyCur") = CreateObject("Scripting.Dictionary")
+    Set bag("saleCur") = CreateObject("Scripting.Dictionary")
+    Set bag("fx_buy") = CreateObject("Scripting.Dictionary")
+    Set bag("fx_sold") = CreateObject("Scripting.Dictionary")
+    Set bag("fx_nkdBuy") = CreateObject("Scripting.Dictionary")
+    Set bag("fx_sale") = CreateObject("Scripting.Dictionary")
+    Set bag("fx_nkdSale") = CreateObject("Scripting.Dictionary")
+    Set fxKinds = CreateObject("Scripting.Dictionary")
 
     stepName = "жёлтые строки " & ws.Name
     CollectRows ws, cols, buyCost, buyNkd, buyComm, buySold, saleAmt, saleNkd, saleComm, yellowBuy, yellowSale, allBuy, allSale, currencies, bag
@@ -229,18 +240,20 @@ NextFile:
     Next path
     If matched = 0 Then LogStop client & ": нет выписки с той же валютой и ФИО или кодом клиента"
 
+    ApplyFxMode client, ws, cols, packsByName, bag, buyCost, buySold, buyNkd, saleAmt, saleNkd
+    KeepOwnCurrency client, linesByKey, bag
     HideRepoLines linesByKey, repoDeals
     DropRepoKeys yellowBuy, repoDeals
     DropRepoKeys yellowSale, repoDeals
     MatchWithoutNumber client, allLines, linesByKey, packsByName, bag, yellowBuy, yellowSale, buyCost, buyNkd, buyComm, saleAmt, saleNkd, saleComm
 
     foundLines = 0
-    CompareSet client, "buy", "покупка", yellowBuy, buyCost, buySold, True, linesByKey, foundLines, packsByName, painted, paintDebit, paintCredit
-    CompareSet client, "sale", "продажа", yellowSale, saleAmt, Nothing, False, linesByKey, foundLines, packsByName, painted, paintDebit, paintCredit
-    CompareSet client, "nkdBuy", "НКД покупки", yellowBuy, buyNkd, Nothing, False, linesByKey, foundLines, packsByName, painted, paintDebit, paintCredit
-    CompareSet client, "nkdSale", "НКД продажи", yellowSale, saleNkd, Nothing, False, linesByKey, foundLines, packsByName, painted, paintDebit, paintCredit
-    CompareSet client, "commBuy", "комиссия брокера", yellowBuy, buyComm, Nothing, False, linesByKey, foundLines, packsByName, painted, paintDebit, paintCredit
-    CompareSet client, "commSale", "комиссия брокера", yellowSale, saleComm, Nothing, False, linesByKey, foundLines, packsByName, painted, paintDebit, paintCredit
+    CompareSet client, "buy", "покупка", yellowBuy, buyCost, buySold, True, linesByKey, foundLines, packsByName, painted, paintDebit, paintCredit, bag
+    CompareSet client, "sale", "продажа", yellowSale, saleAmt, Nothing, False, linesByKey, foundLines, packsByName, painted, paintDebit, paintCredit, bag
+    CompareSet client, "nkdBuy", "НКД покупки", yellowBuy, buyNkd, Nothing, False, linesByKey, foundLines, packsByName, painted, paintDebit, paintCredit, bag
+    CompareSet client, "nkdSale", "НКД продажи", yellowSale, saleNkd, Nothing, False, linesByKey, foundLines, packsByName, painted, paintDebit, paintCredit, bag
+    CompareSet client, "commBuy", "комиссия брокера", yellowBuy, buyComm, Nothing, False, linesByKey, foundLines, packsByName, painted, paintDebit, paintCredit, bag
+    CompareSet client, "commSale", "комиссия брокера", yellowSale, saleComm, Nothing, False, linesByKey, foundLines, packsByName, painted, paintDebit, paintCredit, bag
     ReconcileRepo client, allLines, repoDeals, packsByName, painted, paintDebit, paintCredit
     PaintCoupons client, allLines, bag("coupons"), packsByName, painted, y1, y2, paintDebit, paintCredit
     PaintDeposits allLines, packsByName, painted, depo, y1, y2, paintDebit, paintCredit
@@ -285,6 +298,7 @@ Private Sub CollectRows(ByVal ws As Worksheet, ByVal cols As Object, ByVal buyCo
     Dim rowHasSale As Boolean
     Dim saleQty As Double
     Dim buyKey As Variant
+    Dim fxCur As Object
 
     Set buyDate = bag("buyDate")
     Set buyName = bag("buyName")
@@ -329,6 +343,13 @@ Private Sub CollectRows(ByVal ws As Worksheet, ByVal cols As Object, ByVal buyCo
         End If
         DictAdd currencies, cur, 0
         If Len(dealBuy) > 0 Then
+            Set fxCur = bag("buyCur")
+            If Not fxCur.Exists(dealBuy) Then fxCur.Add dealBuy, cur
+            If CStr(fxCur(dealBuy)) <> "RUR" Then
+                DictAdd bag("fx_buy"), dealBuy, NumVal(CellByKey(ws, cols, r, "costFx"))
+                DictAdd bag("fx_nkdBuy"), dealBuy, NumVal(CellByKey(ws, cols, r, "nkdFx"))
+                If yellow Or rowHasSale Then DictAdd bag("fx_sold"), dealBuy, NumVal(CellByKey(ws, cols, r, "costFx"))
+            End If
             DictAdd allBuy, dealBuy, 0
             DictAdd buyCost, dealBuy, NumVal(CellByKey(ws, cols, r, "costRub"))
             DictAdd buyNkd, dealBuy, NumVal(CellByKey(ws, cols, r, "nkd3"))
@@ -344,6 +365,12 @@ Private Sub CollectRows(ByVal ws As Worksheet, ByVal cols As Object, ByVal buyCo
             End If
         End If
         If Len(saleNo) > 0 Then
+            Set fxCur = bag("saleCur")
+            If Not fxCur.Exists(saleNo) Then fxCur.Add saleNo, cur
+            If CStr(fxCur(saleNo)) <> "RUR" And (yellow Or rowHasSale) Then
+                DictAdd bag("fx_sale"), saleNo, NumVal(CellByKey(ws, cols, r, "saleFx"))
+                DictAdd bag("fx_nkdSale"), saleNo, NumVal(CellByKey(ws, cols, r, "saleNkdFx"))
+            End If
             DictAdd allSale, saleNo, 0
             DictAdd saleAmtAll, saleNo, NumVal(CellByKey(ws, cols, r, "saleAmt2"))
             DictAdd saleNkdAll, saleNo, SaleNkdOf(ws, cols, r)
@@ -371,7 +398,9 @@ Private Function SaleNkdOf(ByVal ws As Worksheet, ByVal cols As Object, ByVal ro
     End If
 End Function
 
-Private Sub CompareSet(ByVal client As String, ByVal kind As String, ByVal kindRu As String, ByVal numbers As Object, ByVal regSums As Object, ByVal soldSums As Object, ByVal writeSold As Boolean, ByVal linesByKey As Object, ByRef foundLines As Long, ByVal packsByName As Object, ByVal painted As Object, ByRef paintDebit As Double, ByRef paintCredit As Double)
+Private Sub CompareSet(ByVal client As String, ByVal kind As String, ByVal baseRu As String, ByVal numbers As Object, ByVal regSums As Object, ByVal soldSums As Object, ByVal writeSold As Boolean, ByVal linesByKey As Object, ByRef foundLines As Long, ByVal packsByName As Object, ByVal painted As Object, ByRef paintDebit As Double, ByRef paintCredit As Double, ByVal bag As Object)
+    Dim kindRu As String
+    Dim dealCur As String
     Dim key As Variant
     Dim dealNo As String
     Dim bucket As Collection
@@ -389,6 +418,9 @@ Private Sub CompareSet(ByVal client As String, ByVal kind As String, ByVal kindR
     For Each key In numbers.Keys
         dealNo = CStr(key)
         lookup = kind & "|" & dealNo
+        kindRu = baseRu
+        dealCur = DealCurrency(bag, kind, dealNo)
+        If dealCur <> "RUR" And fxKinds.Exists(kind) Then kindRu = baseRu & " " & dealCur
         regAmt = Round(DictSum(regSums, dealNo), 2)
         sold = 0
         If writeSold Then sold = Round(DictSum(soldSums, dealNo), 2)
@@ -403,7 +435,7 @@ Private Sub CompareSet(ByVal client As String, ByVal kind As String, ByVal kindR
             rowText = ""
             fileText = ""
             For Each packed In bucket
-                stmtAmt = stmtAmt + SideAmount(kind, CDbl(LineField(CStr(packed), 4)), CDbl(LineField(CStr(packed), 5)))
+                stmtAmt = stmtAmt + LineAmount(CStr(packed))
                 If kind = "buy" Or kind = "sale" Then foundLines = foundLines + 1
                 If Len(rowText) > 0 Then rowText = rowText & ","
                 rowText = rowText & LineField(CStr(packed), 2)
@@ -437,8 +469,8 @@ Private Sub WriteExtras(ByVal client As String, ByVal tradeLines As Collection, 
         If kind = "buy" Then known = allBuy.Exists(dealNo)
         If kind = "sale" Then known = allSale.Exists(dealNo)
         If Not known And Len(dealNo) > 0 And Not RepoHas(repoDeals, dealNo) Then
-            amt = SideAmount(kind, CDbl(LineField(CStr(packed), 4)), CDbl(LineField(CStr(packed), 5)))
-            WriteDiff client, LineField(CStr(packed), 3), LineField(CStr(packed), 2), KindRu(kind), dealNo, amt, 0, 0, 0, False, "нет в регистре"
+            amt = LineAmount(CStr(packed))
+            WriteDiff client, LineField(CStr(packed), 3), LineField(CStr(packed), 2), LineKindRu(CStr(packed)), dealNo, amt, 0, 0, 0, False, "нет в регистре"
             LogLine client, LineField(CStr(packed), 3), KindRu(kind), dealNo, "error", "строка выписки не найдена в регистре"
         End If
     Next packed
@@ -447,6 +479,110 @@ End Sub
 Private Function PackLine(ByVal kind As String, ByVal dealNo As String, ByVal rowNum As Long, ByVal fileName As String, ByVal debit As Double, ByVal credit As Double) As String
     PackLine = kind & vbTab & dealNo & vbTab & CStr(rowNum) & vbTab & fileName & vbTab & CStr(debit) & vbTab & CStr(credit)
 End Function
+
+' Поля 4 и 5 всегда для итогов (рубли, если есть рублёвые колонки).
+' Поле 6 — валюта выписки, поля 7 и 8 — дебет и кредит в валюте.
+Private Function LineIsFx(ByVal packed As String) As Boolean
+    If fxKinds Is Nothing Then Exit Function
+    If Len(LineField(packed, 7)) = 0 Then Exit Function
+    LineIsFx = fxKinds.Exists(LineField(packed, 0))
+End Function
+
+Private Function LineAmount(ByVal packed As String) As Double
+    If LineIsFx(packed) Then
+        LineAmount = SideAmount(LineField(packed, 0), CDbl(LineField(packed, 7)), CDbl(LineField(packed, 8)))
+    Else
+        LineAmount = SideAmount(LineField(packed, 0), CDbl(LineField(packed, 4)), CDbl(LineField(packed, 5)))
+    End If
+End Function
+
+Private Function LineKindRu(ByVal packed As String) As String
+    LineKindRu = KindRu(LineField(packed, 0))
+    If LineIsFx(packed) Then LineKindRu = LineKindRu & " " & LineField(packed, 6)
+End Function
+
+Private Function DealCurrency(ByVal bag As Object, ByVal kind As String, ByVal dealNo As String) As String
+    Dim dict As Object
+    If IsBuyFamily(kind) Then Set dict = bag("buyCur") Else Set dict = bag("saleCur")
+    If dict.Exists(dealNo) Then DealCurrency = CStr(dict(dealNo))
+End Function
+
+Private Function CurrencyFits(ByVal kind As String, ByVal dealCur As String, ByVal lineCur As String) As Boolean
+    If Len(dealCur) = 0 Or dealCur = lineCur Then
+        CurrencyFits = True
+    ElseIf (kind = "commBuy" Or kind = "commSale") And lineCur = "RUR" Then
+        CurrencyFits = True
+    End If
+End Function
+
+Private Sub KeepOwnCurrency(ByVal client As String, ByVal linesByKey As Object, ByVal bag As Object)
+    Dim key As Variant
+    Dim item As Variant
+    Dim kept As Collection
+    Dim kind As String
+    Dim dealNo As String
+    Dim dealCur As String
+    Dim lineCur As String
+    For Each key In linesByKey.Keys
+        pSplit CStr(key), kind, dealNo
+        dealCur = DealCurrency(bag, kind, dealNo)
+        Set kept = New Collection
+        For Each item In linesByKey(key)
+            lineCur = LineField(CStr(item), 6)
+            If CurrencyFits(kind, dealCur, lineCur) Then
+                kept.Add CStr(item)
+            Else
+                LogLine client, LineField(CStr(item), 3), KindRu(kind), dealNo, "error", "строка пропущена: валюта выписки " & lineCur & ", валюта расчётов сделки " & dealCur
+            End If
+        Next item
+        If kept.Count = 0 Then
+            linesByKey.Remove key
+        Else
+            Set linesByKey(key) = kept
+        End If
+    Next key
+End Sub
+
+Private Sub ApplyFxMode(ByVal client As String, ByVal ws As Worksheet, ByVal cols As Object, ByVal packsByName As Object, ByVal bag As Object, ByVal buyCost As Object, ByVal buySold As Object, ByVal buyNkd As Object, ByVal saleAmt As Object, ByVal saleNkd As Object)
+    Dim key As Variant
+    Dim pack As Object
+    Dim hasFx As Boolean
+    Set fxKinds = CreateObject("Scripting.Dictionary")
+    For Each key In packsByName.Keys
+        Set pack = packsByName(key)
+        If CStr(pack("currency")) <> "RUR" Then
+            hasFx = True
+            If CLng(pack("fxDebitCol")) < 1 Or CLng(pack("fxCreditCol")) < 1 Then
+                LogStop client & ": в выписке " & CStr(pack("name")) & " нет колонок «Дебет» и «Кредит» в валюте, валютные сделки сверяются в рублях"
+                Exit Sub
+            End If
+        End If
+    Next key
+    If Not hasFx Then Exit Sub
+    If UseFxKind(ws, cols, "buy", "costFx", "стоимость приобретения в валюте") Then
+        CopyFxSums bag("fx_buy"), buyCost
+        CopyFxSums bag("fx_sold"), buySold
+    End If
+    If UseFxKind(ws, cols, "nkdBuy", "nkdFx", "НКД уплаченный в валюте") Then CopyFxSums bag("fx_nkdBuy"), buyNkd
+    If UseFxKind(ws, cols, "sale", "saleFx", "стоимость реализации в валюте") Then CopyFxSums bag("fx_sale"), saleAmt
+    If UseFxKind(ws, cols, "nkdSale", "saleNkdFx", "НКД полученный в валюте") Then CopyFxSums bag("fx_nkdSale"), saleNkd
+End Sub
+
+Private Function UseFxKind(ByVal ws As Worksheet, ByVal cols As Object, ByVal kind As String, ByVal colKey As String, ByVal title As String) As Boolean
+    If CLng(cols(colKey)) < 1 Then
+        LogInfo "валюта", "лист " & ws.Name & ": нет колонки «" & title & "», " & KindRu(kind) & " сверяется в рублях."
+        Exit Function
+    End If
+    fxKinds(kind) = True
+    UseFxKind = True
+End Function
+
+Private Sub CopyFxSums(ByVal source As Object, ByVal target As Object)
+    Dim key As Variant
+    For Each key In source.Keys
+        target(CStr(key)) = CDbl(source(key))
+    Next key
+End Sub
 
 Private Function LineField(ByVal packed As String, ByVal index As Long) As String
     Dim parts() As String
@@ -480,6 +616,8 @@ Private Function LoadStatement(ByVal path As String) As Object
             pack("debitCol") = debitCol
             pack("creditCol") = creditCol
             pack("currency") = StatementCurrency(ws)
+            pack("fxDebitCol") = FindFxCol(ws, headerRow, "дебет")
+            pack("fxCreditCol") = FindFxCol(ws, headerRow, "кредит")
             pack("dateCol") = FindPayDateCol(ws, headerRow)
             pack("soldCol") = SoldColumn(ws, headerRow)
             pack("headerText") = HeaderBlob(ws)
@@ -524,8 +662,11 @@ Private Sub AbsorbLines(ByVal pack As Object, ByVal linesByKey As Object, ByVal 
     Dim debit As Double
     Dim credit As Double
     Dim lookup As String
+    Dim cur As String
+    Dim extra As String
 
     Set ws = pack("ws")
+    cur = CStr(pack("currency"))
     lastRow = ws.Cells(ws.Rows.Count, CLng(pack("purposeCol"))).End(xlUp).Row
     For r = CLng(pack("header")) + 1 To lastRow
         purpose = CellMergeText(ws.Cells(r, CLng(pack("purposeCol"))))
@@ -541,13 +682,17 @@ Private Sub AbsorbLines(ByVal pack As Object, ByVal linesByKey As Object, ByVal 
         credit = 0
         If CLng(pack("debitCol")) > 0 Then debit = NumVal(ws.Cells(r, CLng(pack("debitCol"))).Value)
         If CLng(pack("creditCol")) > 0 Then credit = NumVal(ws.Cells(r, CLng(pack("creditCol"))).Value)
-        lookup = PackLine(kind, dealNo, r, CStr(pack("name")), debit, credit)
-        allLines.Add lookup
-        If kind = "buy" Or kind = "sale" Then tradeLines.Add lookup
+        extra = vbTab & cur
+        If cur <> "RUR" And CLng(pack("fxDebitCol")) > 0 And CLng(pack("fxCreditCol")) > 0 Then
+            extra = extra & vbTab & CStr(NumVal(ws.Cells(r, CLng(pack("fxDebitCol"))).Value)) & vbTab & CStr(NumVal(ws.Cells(r, CLng(pack("fxCreditCol"))).Value))
+        End If
+        extra = PackLine(kind, dealNo, r, CStr(pack("name")), debit, credit) & extra
+        allLines.Add extra
+        If kind = "buy" Or kind = "sale" Then tradeLines.Add extra
         If Len(dealNo) > 0 And kind <> "plain" And kind <> "coupon" And kind <> "depo" Then
             lookup = kind & "|" & dealNo
             If Not linesByKey.Exists(lookup) Then linesByKey.Add lookup, New Collection
-            linesByKey(lookup).Add PackLine(kind, dealNo, r, CStr(pack("name")), debit, credit)
+            linesByKey(lookup).Add extra
         End If
 NextLine:
     Next r
@@ -706,6 +851,18 @@ Private Function MapRegister(ByVal ws As Worksheet) As Object
     If CLng(cols("saleNkd2")) = 0 Then cols("saleNkd2") = cols("saleNkd")
     cols("saleComm") = FindCol(ws, headerRow, "комиссия|брокер|реализ", "")
     cols("curSettle") = FindCol(ws, headerRow, "валюта|расчет|приобрет", "")
+    cols("costFx") = FindCol(ws, headerRow, "сумма|валют|номинал", "реализ|купон|выплат|нкд")
+    If CLng(cols("costFx")) = 0 Then cols("costFx") = FindCol(ws, headerRow, "стоимость|приобрет|валют", "реализ|руб|нкд")
+    cols("nkdFx") = 0
+    If FindColNth(ws, headerRow, "нкд уплачен", "", 3) > 0 Then
+        cols("nkdFx") = FindColNth(ws, headerRow, "нкд уплачен", "", 2)
+    ElseIf FindColNth(ws, headerRow, "нкд уплачен", "", 2) > 0 Then
+        cols("nkdFx") = FindColNth(ws, headerRow, "нкд уплачен", "", 1)
+    End If
+    cols("saleFx") = FindCol(ws, headerRow, "сумма|валют|цен", "номинал|руб|приобрет|купон|нкд")
+    If CLng(cols("saleFx")) = 0 Then cols("saleFx") = FindCol(ws, headerRow, "стоимость|реализац", "руб|нкд")
+    cols("saleNkdFx") = 0
+    If CLng(cols("saleNkd")) > 0 And CLng(cols("saleNkd2")) <> CLng(cols("saleNkd")) Then cols("saleNkdFx") = cols("saleNkd")
     cols("code") = FindCol(ws, headerRow, "код ц/б", "")
     cols("issue") = FindCol(ws, headerRow, "выпуск", "")
     cols("datePay") = FindCol(ws, headerRow, "дата|оплат|приобрет", "")
@@ -772,6 +929,18 @@ Private Function FindPurposeHeader(ByVal ws As Worksheet, ByRef purposeCol As Lo
     Next r
 End Function
 
+Private Function FindFxCol(ByVal ws As Worksheet, ByVal headerRow As Long, ByVal word As String) As Long
+    Dim c As Long
+    Dim text As String
+    For c = 1 To 25
+        text = Squash(CellMergeText(ws.Cells(headerRow, c)))
+        If Left$(text, Len(word)) = word And InStr(text, "руб") = 0 Then
+            FindFxCol = c
+            Exit Function
+        End If
+    Next c
+End Function
+
 Private Function StatementCurrency(ByVal ws As Worksheet) As String
     Dim r As Long
     Dim c As Long
@@ -795,11 +964,12 @@ Private Function CurToken(ByVal text As String) As String
         CurToken = "RUR"
         Exit Function
     End If
-    keys = Array("RUR", "RUB", "USD", "EUR", "CNY", "GBP", "CHF", "JPY", "KZT", "BYN")
+    keys = Array("RUR", "RUB", "USD", "EUR", "CNY", "GBP", "GPB", "CHF", "JPY", "KZT", "BYN")
     For i = LBound(keys) To UBound(keys)
         token = CStr(keys(i))
         If text = token Or InStr(1, text, token, vbBinaryCompare) > 0 Then
             If token = "RUB" Then token = "RUR"
+            If token = "GPB" Then token = "GBP"
             CurToken = token
             Exit Function
         End If
@@ -810,11 +980,15 @@ Private Function CurKey(ByVal raw As Variant) As String
     Dim text As String
     text = UCase$(Trim$(IdText(raw)))
     If Len(text) = 0 Then Exit Function
-    If text = "643" Or text = "810" Or text = "RUR" Or text = "RUB" Or text = "РУБ" Or text = "РУБ." Then
-        CurKey = "RUR"
-    Else
-        CurKey = text
-    End If
+    Select Case text
+        Case "643", "810", "RUR", "RUB", "РУБ", "РУБ.": CurKey = "RUR"
+        Case "156": CurKey = "CNY"
+        Case "840": CurKey = "USD"
+        Case "978": CurKey = "EUR"
+        Case "826", "GPB": CurKey = "GBP"
+        Case "756": CurKey = "CHF"
+        Case Else: CurKey = text
+    End Select
 End Function
 
 Private Function HeaderBlob(ByVal ws As Worksheet) As String
@@ -1533,7 +1707,7 @@ Private Sub MatchWithoutNumber(ByVal client As String, ByVal allLines As Collect
         If Not IsLooseKind(kind) Then GoTo NextLoose
         payKey = StatementPayKey(packsByName, CStr(packed))
         If Len(payKey) = 0 Then GoTo NextLoose
-        amount = Round(SideAmount(kind, CDbl(LineField(CStr(packed), 4)), CDbl(LineField(CStr(packed), 5))), 2)
+        amount = Round(LineAmount(CStr(packed)), 2)
         If Abs(amount) < 0.01 Then GoTo NextLoose
         n = n + 1
         looseLines(n) = CStr(packed)
@@ -1574,6 +1748,7 @@ NextLoose:
             For Each deal In freeDeals
                 candidate = CStr(deal)
                 If linesByKey.Exists(kind & "|" & candidate) Then GoTo NextExact
+                If Not CurrencyFits(kind, DealCurrency(bag, kind, candidate), LineField(looseLines(i), 6)) Then GoTo NextExact
                 regAmt = Round(GroupAmount(kind, candidate, yellowBuy, yellowSale, buyCost, buyNkd, buyComm, saleAmt, saleNkd, saleComm, bag), 2)
                 If Abs(Round(regAmt - looseAmt(i), 2)) >= 0.01 Then GoTo NextExact
                 If Not NameInPurpose(CStr(names(candidate)), looseText(i)) Then GoTo NextExact
@@ -1597,7 +1772,7 @@ NextExact:
                 If Abs(regAmt) < 0.01 Then GoTo NextNear
                 For Each item In members
                     i = CLng(item)
-                    If Not looseUsed(i) Then
+                    If Not looseUsed(i) And CurrencyFits(kind, DealCurrency(bag, kind, candidate), LineField(looseLines(i), 6)) Then
                         gap = Abs(Round(regAmt - looseAmt(i), 2))
                         If bestLine = 0 Or gap < bestGap Then
                             If NameInPurpose(CStr(names(candidate)), looseText(i)) Then
@@ -1657,8 +1832,12 @@ End Function
 Private Sub AddMatchedLine(ByVal linesByKey As Object, ByVal kind As String, ByVal dealNo As String, ByVal packed As String)
     Dim lookup As String
     Dim fresh As String
+    Dim parts() As String
     lookup = kind & "|" & dealNo
-    fresh = PackLine(kind, dealNo, CLng(LineField(packed, 2)), LineField(packed, 3), CDbl(LineField(packed, 4)), CDbl(LineField(packed, 5)))
+    parts = Split(packed, vbTab)
+    parts(0) = kind
+    parts(1) = dealNo
+    fresh = Join(parts, vbTab)
     If Not linesByKey.Exists(lookup) Then linesByKey.Add lookup, New Collection
     linesByKey(lookup).Add fresh
 End Sub
