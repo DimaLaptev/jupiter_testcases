@@ -8,7 +8,9 @@
 ' Строки с расхождением суммы красятся красным.
 ' Сделка ищется в выписке своей валюты расчётов. Валютная сделка и её НКД сверяются в валюте,
 ' комиссия брокера сверяется в рублях и может лежать в рублёвой выписке.
-' Покрашенные строки поднимаются вверх: сделки, расхождения, РЕПО, купон, депозитарий.
+' Комиссией считается строка, назначение которой начинается со слова «Комиссия», кроме депозитарной и биржевой.
+' Погашения красятся в пределах года из B7, как купоны.
+' Покрашенные строки поднимаются вверх: сделки, расхождения, РЕПО, купон, погашение, депозитарий.
 ' «Номер карты», «Родительский документ» и «УИП» не заполняются.
 ' Отчёт брокера, курсы и файл купонов не открываются. Регистр РЕПО открывается для серой покраски.
 
@@ -21,6 +23,7 @@ Private Const VERSION_TEXT As String = "Версия 3 от 2026-12-23"
 Private Const SOLD_HEADER As String = "Продано"
 Private Const REPO_COLOR As Long = 12566463
 Private Const DIFF_COLOR As Long = 8421631 ' RGB(255, 128, 128)
+Private Const REDEEM_COLOR As Long = 16751052 ' RGB(204, 153, 255)
 
 Private stepName As String
 Private fxKinds As Object
@@ -104,12 +107,12 @@ Public Sub ЗапускПоПутям(ByVal regPath As String, ByVal repoPath As
     LogInfo "файлы", "выписок в папке: " & CStr(files.Count) & ". Депозитарий: " & IIf(depo, "включён", "выключен")
     If y1 = 0 Then
         If Len(yearText) = 0 Then
-            LogInfo "год", "ячейка B7 пустая, купоны и депозитарий красятся за все годы выписки."
+            LogInfo "год", "ячейка B7 пустая, купоны, погашения и депозитарий красятся за все годы выписки."
         Else
             LogInfo "год", "ячейка B7 не разобрана («" & yearText & "»), берутся все годы."
         End If
     Else
-        LogInfo "год", "купоны и депозитарий: " & CStr(y1) & "–" & CStr(y2)
+        LogInfo "год", "купоны, погашения и депозитарий: " & CStr(y1) & "–" & CStr(y2)
     End If
     If files.Count = 0 Then
         LogStop "в папке нет книг Excel: " & folder
@@ -240,6 +243,7 @@ NextFile:
     Next path
     If matched = 0 Then LogStop client & ": нет выписки с той же валютой и ФИО или кодом клиента"
 
+    ResolveCommissions client, allLines, linesByKey, allBuy, allSale
     ApplyFxMode client, ws, cols, packsByName, bag, buyCost, buySold, buyNkd, saleAmt, saleNkd
     KeepOwnCurrency client, linesByKey, bag
     HideRepoLines linesByKey, repoDeals
@@ -256,6 +260,7 @@ NextFile:
     CompareSet client, "commSale", "комиссия брокера", yellowSale, saleComm, Nothing, False, linesByKey, foundLines, packsByName, painted, paintDebit, paintCredit, bag
     ReconcileRepo client, allLines, repoDeals, packsByName, painted, paintDebit, paintCredit
     PaintCoupons client, allLines, bag("coupons"), packsByName, painted, y1, y2, paintDebit, paintCredit
+    PaintRedemptions client, allLines, packsByName, painted, y1, y2, paintDebit, paintCredit
     PaintDeposits allLines, packsByName, painted, depo, y1, y2, paintDebit, paintCredit
     WriteExtras client, tradeLines, allBuy, allSale, repoDeals
 
@@ -675,6 +680,7 @@ Private Sub AbsorbLines(ByVal pack As Object, ByVal linesByKey As Object, ByVal 
         dealNo = DealNoOf(purpose, kind)
         If Len(dealNo) = 0 Then dealNo = DigitsAfter(purpose, "Сделка №")
         If Len(dealNo) = 0 Then dealNo = DealNoAfterPoSdelke(purpose)
+        If Len(dealNo) = 0 Then dealNo = DealNoAfterSdelka(purpose)
         If Len(kind) = 0 And Len(dealNo) = 0 Then GoTo NextLine
         If Len(kind) = 0 Then kind = "plain"
         If kind = "depo" And Not depo Then GoTo NextLine
@@ -689,7 +695,7 @@ Private Sub AbsorbLines(ByVal pack As Object, ByVal linesByKey As Object, ByVal 
         extra = PackLine(kind, dealNo, r, CStr(pack("name")), debit, credit) & extra
         allLines.Add extra
         If kind = "buy" Or kind = "sale" Then tradeLines.Add extra
-        If Len(dealNo) > 0 And kind <> "plain" And kind <> "coupon" And kind <> "depo" Then
+        If Len(dealNo) > 0 And kind <> "plain" And kind <> "coupon" And kind <> "depo" And kind <> "redeem" And kind <> "comm" Then
             lookup = kind & "|" & dealNo
             If Not linesByKey.Exists(lookup) Then linesByKey.Add lookup, New Collection
             linesByKey(lookup).Add extra
@@ -706,11 +712,13 @@ Private Function KindOf(ByVal purpose As String, ByVal depo As Boolean) As Strin
         KindOf = "nkdBuy"
     ElseIf Left$(text, 14) = "нкд по продаже" Then
         KindOf = "nkdSale"
-    ElseIf InStr(text, "комиссия брокера по сделке") > 0 Then
+    ElseIf IsBrokerComm(text) Then
         If Right$(text, 7) = "продажа" Then
             KindOf = "commSale"
-        Else
+        ElseIf Right$(text, 7) = "покупка" Or InStr(text, "комиссия брокера по сделке") > 0 Then
             KindOf = "commBuy"
+        Else
+            KindOf = "comm"
         End If
     ElseIf Left$(text, 7) = "покупка" Then
         KindOf = "buy"
@@ -718,9 +726,19 @@ Private Function KindOf(ByVal purpose As String, ByVal depo As Boolean) As Strin
         KindOf = "sale"
     ElseIf InStr(text, "купон") > 0 Then
         KindOf = "coupon"
+    ElseIf InStr(text, "погашение") > 0 Then
+        KindOf = "redeem"
     ElseIf depo And InStr(text, "депозит") > 0 Then
         KindOf = "depo"
     End If
+End Function
+
+' Комиссия — строка с началом «Комиссия». Депозитарная и биржевая комиссия сюда не входят.
+Private Function IsBrokerComm(ByVal text As String) As Boolean
+    If Left$(text, 8) <> "комиссия" Then Exit Function
+    If InStr(text, "депозит") > 0 Then Exit Function
+    If InStr(text, "брокер") = 0 And InStr(text, "бирж") > 0 Then Exit Function
+    IsBrokerComm = True
 End Function
 
 Private Function KindColor(ByVal kind As String) As Long
@@ -729,6 +747,8 @@ Private Function KindColor(ByVal kind As String) As Long
             KindColor = RGB(189, 215, 238)
         Case "coupon"
             KindColor = RGB(198, 224, 180)
+        Case "redeem"
+            KindColor = REDEEM_COLOR
         Case "depo"
             KindColor = RGB(248, 203, 173)
         Case "repo"
@@ -744,6 +764,8 @@ Private Function KindRu(ByVal kind As String) As String
         Case "nkdSale": KindRu = "НКД продажи"
         Case "commBuy", "commSale": KindRu = "комиссия брокера"
         Case "coupon": KindRu = "купон"
+        Case "redeem": KindRu = "погашение"
+        Case "comm": KindRu = "комиссия брокера"
         Case "depo": KindRu = "депозитарий"
         Case "repo": KindRu = "РЕПО"
         Case Else: KindRu = kind
@@ -754,10 +776,82 @@ Private Function DealNoOf(ByVal purpose As String, ByVal kind As String) As Stri
     Select Case kind
         Case "buy", "sale", "nkdBuy", "nkdSale"
             DealNoOf = DigitsAfter(purpose, "Сделка №")
-        Case "commBuy", "commSale"
+        Case "commBuy", "commSale", "comm"
             DealNoOf = DealNoAfterPoSdelke(purpose)
+            If Len(DealNoOf) = 0 Then DealNoOf = DealNoAfterSdelka(purpose)
     End Select
 End Function
+
+' Номер после слова «сделка» без знака «№». День даты вида 28-04-2022 номером не считается.
+Private Function DealNoAfterSdelka(ByVal purpose As String) As String
+    Dim p As Long
+    Dim i As Long
+    Dim j As Long
+    Dim rest As String
+    Dim tail As String
+    p = InStr(1, purpose, "сделка", vbTextCompare)
+    If p = 0 Then Exit Function
+    rest = Mid$(purpose, p + 6)
+    i = 1
+    Do While i <= Len(rest)
+        If IsDigitChar(Mid$(rest, i, 1)) Then Exit Do
+        i = i + 1
+    Loop
+    If i > Len(rest) Then Exit Function
+    j = i
+    Do While j <= Len(rest)
+        If Not IsDigitChar(Mid$(rest, j, 1)) Then Exit Do
+        j = j + 1
+    Loop
+    If j - i <= 2 Then
+        tail = Replace$(Replace$(Mid$(rest, i, 10), "-", "."), "/", ".")
+        If tail Like "##.##.####" Then Exit Function
+    End If
+    DealNoAfterSdelka = Mid$(rest, i, j - i)
+End Function
+
+' Комиссия без слов «Покупка» и «Продажа»: сторона определяется по номеру сделки в регистре.
+Private Sub ResolveCommissions(ByVal client As String, ByVal allLines As Collection, ByVal linesByKey As Object, ByVal allBuy As Object, ByVal allSale As Object)
+    Dim i As Long
+    Dim packed As String
+    Dim parts() As String
+    Dim dealNo As String
+    Dim kind As String
+    Dim lookup As String
+    Dim unknown As Long
+    For i = 1 To allLines.Count
+        packed = CStr(allLines(i))
+        If LineField(packed, 0) <> "comm" Then GoTo NextComm
+        dealNo = LineField(packed, 1)
+        kind = ""
+        If Len(dealNo) > 0 Then
+            If allBuy.Exists(dealNo) Then
+                kind = "commBuy"
+            ElseIf allSale.Exists(dealNo) Then
+                kind = "commSale"
+            End If
+        End If
+        If Len(kind) = 0 Then
+            unknown = unknown + 1
+            GoTo NextComm
+        End If
+        parts = Split(packed, vbTab)
+        parts(0) = kind
+        allLines.Remove i
+        If i > allLines.Count Then
+            allLines.Add Join(parts, vbTab)
+        Else
+            allLines.Add Join(parts, vbTab), , i
+        End If
+        If Len(dealNo) > 0 Then
+            lookup = kind & "|" & dealNo
+            If Not linesByKey.Exists(lookup) Then linesByKey.Add lookup, New Collection
+            linesByKey(lookup).Add Join(parts, vbTab)
+        End If
+NextComm:
+    Next i
+    If unknown > 0 Then LogInfo "комиссия брокера", client & ": строк комиссии, у которых номер сделки не найден в регистре или не указан: " & CStr(unknown)
+End Sub
 
 ' В назначении без номера после «по сделке» сразу идёт «от» с датой. День этой даты номером не считается.
 Private Function DealNoAfterPoSdelke(ByVal purpose As String) As String
@@ -1115,7 +1209,7 @@ Private Sub PrepareBook()
     If ws.Range("A1").Value = "Сверка жёлтых строк налогового регистра с выпиской." Then
         ws.Range("A1").Value = "Сверка строк налогового регистра с выпиской: жёлтые строки и строки с продажей."
     End If
-    ws.Range("A7").Value = "Год купонов и депозитария"
+    ws.Range("A7").Value = "Год купонов, погашений и депозитария"
     If Len(Trim$(CStr(ws.Range("A6").Value))) = 0 Then ws.Range("A6").Value = "Депозитарная комиссия"
     If IsEmpty(ws.Range(DEPO_CELL).Value) Then ws.Range(DEPO_CELL).Value = False
     PrepareLog
@@ -1900,7 +1994,7 @@ Private Sub ReconcileRepo(ByVal client As String, ByVal allLines As Collection, 
         If Len(dealNo) = 0 Then GoTo NextRepoLine
         If Not repoDeals.Exists(dealNo) Then GoTo NextRepoLine
         kind = LineField(CStr(packed), 0)
-        If kind = "plain" Or kind = "coupon" Or kind = "depo" Then
+        If kind = "plain" Or kind = "coupon" Or kind = "depo" Or kind = "redeem" Then
             purpose = LinePurpose(packsByName, CStr(packed))
             kind = RepoKindFromPurpose(purpose)
         End If
@@ -2040,6 +2134,28 @@ Private Sub PaintCoupons(ByVal client As String, ByVal allLines As Collection, B
 NextCoupon:
     Next packed
     If paintedN > 0 Then LogInfo "купон", client & ": покрашено " & CStr(paintedN)
+End Sub
+
+Private Sub PaintRedemptions(ByVal client As String, ByVal allLines As Collection, ByVal packsByName As Object, ByVal painted As Object, ByVal y1 As Long, ByVal y2 As Long, ByRef paintDebit As Double, ByRef paintCredit As Double)
+    Dim packed As Variant
+    Dim payKey As String
+    Dim amount As Double
+    Dim n As Long
+    For Each packed In allLines
+        If LineField(CStr(packed), 0) <> "redeem" Then GoTo NextRedeem
+        payKey = StatementPayKey(packsByName, CStr(packed))
+        amount = SideAmount("redeem", CDbl(LineField(CStr(packed), 4)), CDbl(LineField(CStr(packed), 5)))
+        If Len(payKey) = 0 Then
+            PaintPacked packsByName, painted, CStr(packed), REDEEM_COLOR, paintDebit, paintCredit
+            WriteDiff client, LineField(CStr(packed), 3), LineField(CStr(packed), 2), "погашение", "", amount, 0, 0, 0, False, "нет даты"
+            n = n + 1
+        ElseIf YearAllows(y1, y2, payKey) Then
+            PaintPacked packsByName, painted, CStr(packed), REDEEM_COLOR, paintDebit, paintCredit
+            n = n + 1
+        End If
+NextRedeem:
+    Next packed
+    If n > 0 Then LogInfo "погашение", client & ": покрашено " & CStr(n)
 End Sub
 
 Private Sub PaintDeposits(ByVal allLines As Collection, ByVal packsByName As Object, ByVal painted As Object, ByVal depo As Boolean, ByVal y1 As Long, ByVal y2 As Long, ByRef paintDebit As Double, ByRef paintCredit As Double)
@@ -2598,10 +2714,12 @@ Private Function GroupRank(ByVal color As Long) As Long
         GroupRank = 3
     ElseIf color = RGB(198, 224, 180) Then
         GroupRank = 4
-    ElseIf color = RGB(248, 203, 173) Then
+    ElseIf color = REDEEM_COLOR Then
         GroupRank = 5
-    Else
+    ElseIf color = RGB(248, 203, 173) Then
         GroupRank = 6
+    Else
+        GroupRank = 7
     End If
 End Function
 
@@ -2634,6 +2752,7 @@ Private Sub WriteColorTotals(ByVal ws As Worksheet, ByVal pack As Object)
     WriteOneTotal ws, r, debitCol, creditCol, purposeCol, DIFF_COLOR, "расхождения", pack
     WriteOneTotal ws, r, debitCol, creditCol, purposeCol, REPO_COLOR, "РЕПО", pack
     WriteOneTotal ws, r, debitCol, creditCol, purposeCol, RGB(198, 224, 180), "купон", pack
+    WriteOneTotal ws, r, debitCol, creditCol, purposeCol, REDEEM_COLOR, "погашение", pack
     WriteOneTotal ws, r, debitCol, creditCol, purposeCol, RGB(248, 203, 173), "депозитарий", pack
 End Sub
 
